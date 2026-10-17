@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
+# Run on the Pi:  bash ~/iothub-ota/pi/setup-speaker.sh
+# Lets the hub speak its day summary on a Google speaker or display (Lenovo Smart Clock,
+# Nest Mini, Nest Hub...). The speaker must be on the same network as the Pi.
 set -euo pipefail
 [[ $EUID -ne 0 ]] || { echo "run as your normal user, not with sudo"; exit 1; }
 CONF="$HOME/.config/iothub/speaker.env"
 mkdir -p "$(dirname "$CONF")"
+# shellcheck disable=SC1090
 [[ -f $CONF ]] && source "$CONF"
 
 echo "Installing text-to-speech and casting (first time only)..."

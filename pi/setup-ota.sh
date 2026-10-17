@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Run once on the Pi (as gs, not root):  bash setup-ota.sh
+# Installs: firmware web server (port 8000, systemd) + the `ota-push` command.
 set -euo pipefail
 cd "$(dirname "$0")"
 [[ $EUID -ne 0 ]] || { echo "run as your normal user, not with sudo"; exit 1; }
@@ -34,6 +36,7 @@ sudo systemctl enable --now iothub-firmware
 sleep 1
 systemctl is-active iothub-firmware >/dev/null && echo "Firmware server running on port 8000"
 
+# Check the MQTT login works
 source "$CONF"
 if mosquitto_pub -h localhost -u "$MQTT_USER" -P "$MQTT_PASS" -t home/test -m setup-check; then
   echo "MQTT login OK"

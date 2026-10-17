@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# Run on the Pi as your normal user:  bash ~/iothub-ota/pi/setup-display.sh
+# Installs the e-ink display service: reads the hub's /api and drives the
+# NUCLEO-U575ZI-Q + e-ink shield plugged into the Pi's USB (ST-LINK port).
+# Also installs OpenOCD so the Pi can update the board's firmware
+# (iothub display flash).
+# Safe to run again after updating the files.
 set -euo pipefail
 cd "$(dirname "$0")"
 [[ $EUID -ne 0 ]] || { echo "run as your normal user, not with sudo"; exit 1; }
@@ -10,6 +16,8 @@ APP="$HOME/iothub-app"
 mkdir -p "$APP/display" "$HOME/iothub-data"
 install -m 644 hub_display.py "$APP/hub_display.py"
 
+# Firmware: the prebuilt .bin (what the dashboard's "Update firmware" button
+# flashes) and the source (for iothub display build).
 FW_SRC=
 for d in ../eink_display ./eink_display "$HOME/iothub-ota/eink_display" "$HOME/iothub-ota/pi/eink_display"; do
   [[ -d $d/EinkHub ]] && { FW_SRC=$d; break; }
@@ -28,18 +36,24 @@ else
   fi
 fi
 
+# OpenOCD older than 0.12 has no STM32U5 support; the dashboard then falls
+# back to copying the .bin onto the ST-LINK's USB drive.
 if [[ ! -f /usr/share/openocd/scripts/target/stm32u5x.cfg ]]; then
   echo "Note: this OpenOCD is too old for the STM32U5. Firmware updates will use the"
   echo "      ST-LINK USB drive instead, or run 'iothub display build' once - it installs"
   echo "      the STM32 tools, which include a newer OpenOCD."
 fi
 
+# serial port (dialout) and ST-LINK USB (plugdev) access. Takes effect for the
+# service right away; for your own shell, log out and back in.
 for g in dialout plugdev; do
   if ! id -nG "$USER" | grep -qw "$g"; then
     sudo usermod -aG "$g" "$USER"
   fi
 done
 
+# Let plugdev members talk to ST-LINK probes (the openocd package ships this
+# rule on most systems; add it if it is missing).
 if ! ls /etc/udev/rules.d/*stlink* /lib/udev/rules.d/*openocd* >/dev/null 2>&1; then
   sudo tee /etc/udev/rules.d/49-stlink.rules >/dev/null <<'EOF'
 # ST-LINK V2, V2-1, V3 (incl. the NUCLEO-U575ZI-Q's on-board V3)
@@ -74,7 +88,7 @@ if systemctl is-active --quiet iothub-display; then
   python3 - <<'PY' 2>/dev/null || true
 import json, os
 d = json.load(open(os.path.expanduser("~/iothub-data/display.json")))
-print(f"  board: {d.get('state')}, firmware {d.get('firmware') or '?'}, joystick {'yes' if d.get('joystick') else 'no'}")
+print(f"  board: {d.get('state')}, firmware {d.get('firmware') or '?'}")
 b = d.get("bundled")
 if b and d.get("firmware") not in (b, None):
     print(f"  firmware {b} is available:  iothub display flash")

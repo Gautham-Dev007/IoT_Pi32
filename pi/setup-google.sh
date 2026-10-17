@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+# Run on the Pi:  bash ~/iothub-ota/pi/setup-google.sh
+# Connects the hub to Google Home (works with any Google Assistant speaker or display).
+# Creates the link credentials and prints the values to paste into the Google Home
+# Developer Console. Safe to run again: keeps the same credentials.
 set -euo pipefail
 [[ $EUID -ne 0 ]] || { echo "run as your normal user, not with sudo"; exit 1; }
 CONF="$HOME/.config/iothub/google.env"
 mkdir -p "$(dirname "$CONF")"
+# shellcheck disable=SC1090
 [[ -f $CONF ]] && source "$CONF"
 grep -qs '^DASH_PASSWORD=..' "$HOME/.config/iothub/dashboard.env" || { echo "Set a dashboard admin password first:  iothub password"; exit 1; }
 

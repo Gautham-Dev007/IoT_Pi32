@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+# Run on the Pi:  bash ~/iothub-ota/pi/setup-email.sh
+# Emails temperature/humidity reports (with a graph) and critical alerts to anyone.
+# Receivers need nothing - just an email address. Sending uses a Gmail account
+# with an "app password". Safe to run again to change recipients or the time.
 set -euo pipefail
 [[ $EUID -ne 0 ]] || { echo "run as your normal user, not with sudo"; exit 1; }
 CONF="$HOME/.config/iothub/email.env"
 mkdir -p "$(dirname "$CONF")"
+# shellcheck disable=SC1090
 [[ -f $CONF ]] && source "$CONF"
 
 echo "Installing the graph library (first time only)..."

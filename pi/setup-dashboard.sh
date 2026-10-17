@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Run on the Pi as your normal user:  bash ~/iothub-ota/pi/setup-dashboard.sh
+# Installs the hub service: MQTT -> SQLite (+ Adafruit IO), and the web dashboard on port 8080.
+# Safe to run again after updating the files.
 set -euo pipefail
 cd "$(dirname "$0")"
 [[ $EUID -ne 0 ]] || { echo "run as your normal user, not with sudo"; exit 1; }
@@ -10,8 +13,8 @@ sudo apt-get install -y -qq python3-flask python3-paho-mqtt python3-waitress pyt
 APP="$HOME/iothub-app"
 mkdir -p "$APP/static"
 install -m 644 dashboard/iothub.py "$APP/iothub.py"
-install -m 644 dashboard/static/* "$APP/static/"
-sudo install -m 755 iothub /usr/local/bin/iothub
+install -m 644 dashboard/static/* "$APP/static/"   # page + app files (manifest, icons, offline worker)
+sudo install -m 755 iothub /usr/local/bin/iothub   # the "iothub" command
 
 DASH="$HOME/.config/iothub/dashboard.env"
 if [[ ! -f $DASH ]]; then

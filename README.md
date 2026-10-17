@@ -2,20 +2,22 @@
 
 # IoT_Pi32
 
-**Temperature and humidity monitoring with ESP32-S3 sensor nodes and a Raspberry Pi hub
-that learns its surroundings.**
-Live dashboard from anywhere, day summaries in plain words, rain and temperature predictions that
-learn from your own sensors, notifications straight to the installed app, Google Home, email
-reports and over-the-air updates. Built to keep every reading through Wi-Fi drops and power cuts.
+**Temperature and humidity monitoring with ESP32-S3 and ESP8266 sensor nodes and a Raspberry Pi
+hub that learns its surroundings.**
+A home-sensor app you can open from anywhere, day summaries in plain words, rain and temperature
+predictions that learn from your own sensors and your own reports, an e-ink screen beside the Pi,
+notifications straight to the installed app, Google Home, email reports and over-the-air updates.
+Built to keep every reading through Wi-Fi drops and power cuts.
 
 ![Raspberry Pi 4](https://img.shields.io/badge/hub-Raspberry%20Pi%204-c51a4a?logo=raspberrypi&logoColor=white)
 ![ESP32-S3](https://img.shields.io/badge/nodes-ESP32--S3-e7352c?logo=espressif&logoColor=white)
+![ESP8266](https://img.shields.io/badge/nodes-ESP8266-e7352c?logo=espressif&logoColor=white)
 ![Python](https://img.shields.io/badge/hub-Python%203-3776ab?logo=python&logoColor=white)
 ![Arduino](https://img.shields.io/badge/firmware-Arduino%20core%203-00979d?logo=arduino&logoColor=white)
 ![MQTT](https://img.shields.io/badge/protocol-MQTT-660066?logo=mqtt&logoColor=white)
 ![PWA](https://img.shields.io/badge/app-installable%20PWA-5a0fc8?logo=pwa&logoColor=white)
 
-<img src="docs/images/overview.png" alt="Dashboard overview in dark mode: a balcony sensor and a living room, the Pi, online weather, the Outlook card with rain chance and tomorrow's temperatures, and today's summary" width="900">
+<img src="docs/images/overview.png" alt="Home screen in dark mode: a night-sky header with the balcony at 24.5 °C, humidity, today's range, rain chance and tonight's low, status chips, an alert, and room tiles for the balcony and bedroom" width="900">
 
 </div>
 
@@ -68,7 +70,9 @@ reports and over-the-air updates. Built to keep every reading through Wi-Fi drop
 | **Knows what went wrong** | Every Pi power cut, reboot and crash is recorded with downtime, boot time and the readings lost per node. Node restarts include the reason (power on, brownout, crash, update). Every gap in the data gets a likely cause. |
 | **Kind to the SD card** | Readings are batched in RAM and written once a minute, logs live in RAM, raw data is kept 30 days, daily summaries forever. The hub forecasts when the card would fill up. |
 | **Works without a router** | Plug an Ethernet cable into the Pi and it becomes the access point for the nodes. Nodes find the hub on their own: gateway, mDNS, then last known address. |
-| **Updates over Wi-Fi** | `./deploy.sh ota node1` builds on the laptop, hands the image to the Pi and the node pulls it from there. If the new firmware can't reach the hub it rolls back by itself. |
+| **Updates over Wi-Fi** | `./deploy.sh ota node1` builds on the laptop, hands the image to the Pi and the node pulls it from there. Both the Pi and the node check the image was built for that chip, so an ESP8266 is never sent ESP32 firmware. If new ESP32 firmware can't reach the hub it rolls back by itself. |
+| **Power banks stay on** | Many power banks switch off when the load drops, for example while the Pi is offline. ESP32 nodes add short bursts of load every few seconds while they can't reach the hub (or always, or never: per node). |
+| **Two kinds of node** | ESP32-S3 with an AM2305B (or DS18B20), and ESP8266 (Wemos D1, D1 mini, NodeMCU) with a DHT11. Same topics, offline buffer, discovery, commands and Wi-Fi updates. |
 
 ### 1.2 Understands what it measures
 
@@ -78,15 +82,17 @@ reports and over-the-air updates. Built to keep every reading through Wi-Fi drop
 | **Day summary** | A short, friendly briefing: problems first, then highs and lows with times, how it compares with yesterday and the week, the weather, and one or two things worth knowing ("the balcony's humidity started climbing 40 minutes before the drizzle began"). On the dashboard with Read aloud, on the phone every evening, and in the email report. |
 | **Weather that explains the readings** | Local weather from [Open-Meteo](https://open-meteo.com) (free, no account) is drawn on every chart and cross-checked with the sensors: rain arriving, the sun on an outdoor sensor, a room warmer than outside, damp air, heat. |
 | **Rain predictor** | An outdoor node becomes a little weather station. The hub learns what its graph looks like before rain (humidity climbing, cooling, air near saturation), weighs that against the online forecast, and gives the chance of rain in the next two hours with the reasons, including why it's low. |
-| **Asks when it isn't sure** | "Did it rain on the balcony around 5 PM?" When the forecast and the sensor disagree, it asks, on the dashboard or with Yes / No buttons in the notification. It retrains on your answers and keeps score against the plain forecast. |
+| **Asks when it isn't sure** | "Did it rain on the balcony around 5 PM?" When the forecast and the sensor disagree, it asks, on the dashboard or with Yes / No buttons in the notification. Say how heavy and when, or just tell it in your own words ("heavy rain from 3 pm to 4:30"); confirmed reports count most and re-measure what rain looks like on that sensor. |
 | **Outlook** | Tonight's low and tomorrow's high for each node. Outdoor nodes: the forecast corrected by how that spot differs from it at each hour, sunny or cloudy. Indoor nodes: how the room follows the weather. Dew warnings, and every call scored against what really happened. |
 
 ### 1.3 Tells you, the way you like
 
 | | |
 | --- | --- |
-| **Made for every screen** | Phones get bottom tabs and a "More" sheet, tablets and split-screen windows a slim icon menu, laptops the full menu. Each panel adapts to the space it actually has, buttons grow for fingers, dialogs become bottom sheets, and it respects notches and the system's dark or light mode. |
-| **Dashboard anywhere** | Live readings, any-day history, daily min/avg/max, the outlook, alerts, interruptions and hub health. Public over HTTPS with Tailscale Funnel, guest view by default, admin sign-in for controls, a QR code to share it. Dark and light mode. Installs as an app on phones and desktops. |
+| **A home-sensor app first** | Home opens on a weather-style header whose sky follows the time of day and the rain outlook, then status chips, one line per open alert and a tile per room with its comfort ("Humid", "Muggy"), the change over the last hour and a sparkline. Each room has its own page with a chart, highs and lows, dew point and outlook. A 3-second startup animation, light and dark mode. |
+| **The engineering one tap away** | Guests see Home, Rooms, History and How it works. Activity, Interruptions, Hub and Settings, device details and node controls are under **System** for the admin. |
+| **Made for every screen** | Phones get bottom tabs and a "More" sheet, tablets and split-screen windows a slim icon menu, laptops the full menu. Charts take touch: drag across one for the readings at that moment. |
+| **Dashboard anywhere** | Public over HTTPS with Tailscale Funnel, read-only guests, admin sign-in for controls, a QR code to share it. Installs as an app on phones and desktops, and always opens the latest version after an update. |
 | **Notifications that don't nag** | Every message is listed on the Activity page; only what's worth interrupting you for reaches the phone. A node must be gone for a few minutes before "offline" is sent, quick blips stay in the inbox, nothing is repeated within its cool-down (even across restarts), something that keeps flipping is sent once as "again and again", and there's an hourly limit and quiet hours. |
 | **App notifications** | Straight from the hub to the installed app (Web Push), no extra app or account. Each device picks problems, rain, the evening summary and tips; critical alerts always ring. With the app on a phone, ntfy only sends critical alerts, so nothing arrives twice. |
 | **Settings in the app** | Notification rules, quiet hours, the summary time, rain questions and tips, alert limits and node names, all on the Settings page. No SSH needed for everyday changes. |
@@ -96,39 +102,38 @@ reports and over-the-air updates. Built to keep every reading through Wi-Fi drop
 
 ## 2. Screenshots
 
-<p align="center"><img src="docs/images/devices.png" alt="The dashboard on a phone with the bottom tab bar and More sheet, in a split-screen window with the slim side menu, and on a laptop with the full side menu" width="900"></p>
-<p align="center"><sub>One web app for every screen: bottom tabs on phones, a slim menu in split-screen and on tablets, the full menu on laptops. Panels rearrange to the space they get.</sub></p>
+<p align="center"><img src="docs/images/devices.png" alt="The app on a phone in dark mode with the bottom tab bar, on a tablet in light mode with the slim side menu, and on a laptop with the full side menu" width="900"></p>
+<p align="center"><sub>One web app for every screen: bottom tabs on phones, a slim menu on tablets and in split-screen, the full menu on laptops.</sub></p>
 
 <table>
 <tr>
-<td colspan="2"><img src="docs/images/outlook.png" alt="Outlook card: 10% chance of rain in the next two hours with the reasons it's low, a question asking whether it rained yesterday at 5 PM with Yes, No and Not sure buttons, tonight's low and tomorrow's high for the balcony with a 24-hour curve against the forecast, and tomorrow's range for the living room"><br><sub><b>Outlook</b> – the chance of rain in the next two hours and why, a question it wants you to answer, tonight's low and tomorrow's high learned for each spot (solid) against the online forecast (dashed).</sub></td>
+<td width="50%"><img src="docs/images/room.png" alt="Balcony room page: big temperature and humidity, comfort, high and low today, humidity range, dew point, and a 24-hour temperature chart"><br><sub><b>A room</b> – the reading big, how it feels, today's high and low, humidity range and dew point, and its own chart for 24 h, 7 or 30 days.</sub></td>
+<td width="50%"><img src="docs/images/history.png" alt="History: temperature and humidity side by side with the current value at the end of each line, and daily summary bars"><br><sub><b>History</b> – any range or day, temperature and humidity side by side, daily min/avg/max. Drag across a chart for the readings at that moment; rain and power cuts are marked along the top.</sub></td>
 </tr>
 <tr>
-<td colspan="2"><img src="docs/images/summary.png" alt="Today's summary: headline, insights about the drizzle and the balcony, each node's range with times, and the full details"><br><sub><b>Day summary</b> – headline first, then insights, each node's highs and lows with times, and the details: weather, rain predictor record, temperature calls and their accuracy, outages and restarts.</sub></td>
+<td colspan="2"><img src="docs/images/outlook.png" alt="Outlook card: chance of rain in the next two hours with the reasons it's low, buttons and a text box to tell the hub about rain, and tonight's low and tomorrow's high for the balcony"><br><sub><b>Outlook</b> – the chance of rain in the next two hours and why, "tell the hub" in a tap or in your own words, tonight's low and tomorrow's high learned for each spot against the online forecast.</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/images/history.png" alt="History: seven days of temperature and humidity for the balcony and living room, with the online weather dashed, and daily summary bars"><br><sub><b>History</b> – any range or day, temperature and humidity side by side with the online weather, daily min/avg/max. Small gaps are drawn as dashed estimates.</sub></td>
-<td width="50%"><img src="docs/images/interruptions.png" alt="Interruptions: a power cut with boot time and readings lost and restored, data completeness per node, node restarts with reasons"><br><sub><b>Interruptions</b> – power cuts, boot times, readings lost and restored, data completeness per node, node restarts with the reason.</sub></td>
+<td colspan="2"><img src="docs/images/summary.png" alt="Today in words: headline, what needed attention, and each room's range with times"><br><sub><b>Day summary</b> – headline first, then what needed attention, each room's highs and lows with times, and the details.</sub></td>
 </tr>
 <tr>
-<td><img src="docs/images/nodes.png" alt="Node cards for Balcony (outdoor) and Living room (indoor) with LED, interval, restart and name controls"><br><sub><b>Nodes</b> – readings first, technical details folded away; admins get brightness, find, interval, restart, and the name and place.</sub></td>
-<td><img src="docs/images/hub.png" alt="Hub page: CPU, temperature, memory, SD card, network, broker, connections, email reports, alert rules"><br><sub><b>Hub</b> – Pi health, connections (MQTT, Adafruit IO, Google Home, ntfy, app notifications), email reports, alert rules, storage, background jobs.</sub></td>
+<td width="50%"><img src="docs/images/nodes.png" alt="Rooms page as admin: room tiles with today's range, then device cards with firmware, sensor and controls"><br><sub><b>Rooms</b> – every room; admins also get the devices underneath: board, sensor, firmware, signal, LED, interval, power bank keep-awake, restart, name.</sub></td>
+<td width="50%"><img src="docs/images/inbox.png" alt="Activity page under System: open problems, then the event log on Important with repeats folded into one row"><br><sub><b>Activity</b> (admin) – open problems first, then the event log: important entries by default, repeats folded into one row.</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/images/inbox.png" alt="Activity page: every notification by day, marked sent to phone or kept quiet with the reason, next to open problems"><br><sub><b>Activity</b> – everything the hub had to say, by day; what was sent to the phone and why the rest was kept quiet; open problems alongside.</sub></td>
-<td width="50%"><img src="docs/images/settings.png" alt="Settings page: notifications, quiet hours, hourly limit, offline delay, daily summary, rain and tips, alert limits, node names"><br><sub><b>Settings</b> – notification rules, summary, rain and tips, alert limits, node names.</sub></td>
+<td width="50%"><img src="docs/images/interruptions.png" alt="Interruptions: power cuts, data completeness, readings restored, Pi uptime"><br><sub><b>Interruptions</b> (admin) – power cuts, boot times, readings lost and restored, data completeness per node, node restarts with the reason.</sub></td>
+<td width="50%"><img src="docs/images/hub.png" alt="Hub page: CPU temperature, CPU, memory, SD card, uptime, readings stored, connections and the e-ink display"><br><sub><b>Hub</b> (admin) – Pi health, connections (MQTT, Adafruit IO, Google Home, ntfy, app notifications), the e-ink display, and the rest folded away.</sub></td>
 </tr>
 <tr>
-<td align="center"><img src="docs/images/notifications.png" alt="Notifications dialog: on for this device, with choices for problems, rain, evening summary, tips and quiet at night" width="330"><br><sub><b>Notifications</b> – per device: what it gets, and quiet hours.</sub></td>
-<td align="center"><img src="docs/images/phone.png" alt="Dashboard on a phone in dark mode" width="240"><br><sub><b>Phone</b> – bottom tab bar, installable as an app.</sub></td>
+<td width="50%"><img src="docs/images/settings.png" alt="Settings page: notifications, quiet hours, hourly limit, offline delay, daily summary, rain and tips, alert limits, node names"><br><sub><b>Settings</b> (admin) – notification rules, summary, rain and tips, alert limits, node names.</sub></td>
+<td width="50%" align="center"><img src="docs/images/phone.png" alt="Home screen on a phone in dark mode" width="260"><br><sub><b>Phone</b> – bottom tab bar, installable as an app.</sub></td>
 </tr>
 <tr>
-<td colspan="2"><img src="docs/images/overview-light.png" alt="Overview in light mode"><br><sub><b>Light mode</b> – follows the system setting, like dark mode.</sub></td>
+<td colspan="2"><img src="docs/images/overview-light.png" alt="Home screen in light mode"><br><sub><b>Light mode</b> – follows the system setting, like dark mode.</sub></td>
 </tr>
 </table>
 
-<sub>The Balcony readings are real (9 October 2026, Bengaluru: 1:45 to 7:45 PM, every 10 s). The earlier
-history, the living room and the power cut were filled in to show the features that need a few weeks of data.</sub>
+<sub>The screenshots use simulated readings, so every feature has data to show.</sub>
 
 ## 3. How it works
 
@@ -136,8 +141,8 @@ history, the living room and the power cut were filled in to show the features t
 
 ```mermaid
 flowchart LR
-    subgraph Nodes["ESP32-S3 nodes"]
-        S[AM2305B / DS18B20] --> F[firmware]
+    subgraph Nodes["ESP32-S3 / ESP8266 nodes"]
+        S[AM2305B / DS18B20 / DHT11] --> F[firmware]
         F <--> B[(flash buffer)]
         F --> L[status LED]
     end
@@ -146,6 +151,7 @@ flowchart LR
         H --> D[(SQLite)]
         H --> P[predictions]
         H --> W[dashboard :8080]
+        H --> X[e-ink display]
         FW[firmware server :8000]
     end
     F -- MQTT --> M
@@ -217,9 +223,10 @@ sequenceDiagram
     participant N as Node
     L->>L: arduino-cli compile
     L->>P: scp firmware.bin
-    L->>P: ota-push node1
+    L->>P: ota-push node1 (skips nodes with another chip)
     P->>N: MQTT cmd "ota http://pi-address:8000/fw.bin"
     N->>N: accept only URLs on the hub's own address
+    N->>P: read the first bytes: built for this chip?
     N->>P: HTTP GET firmware
     N->>N: write spare slot, reboot
     N->>P: MQTT "booted fw=…"
@@ -235,6 +242,7 @@ sequenceDiagram
 | Raspberry Pi 4 | Raspberry Pi OS Lite 64-bit, a proper 5.1 V 3 A supply, preferably a high-endurance SD card |
 | ESP32-S3 dev board | tested on ESP32-S3-DevKitM-1; onboard RGB LED on GPIO 48 |
 | AM2305B sensor | temperature and humidity; or a DS18B20 for temperature only |
+| ESP8266 board + DHT11 (optional) | a second kind of node, e.g. indoors: Wemos D1, D1 mini or NodeMCU; see [iot_node_8266/README.md](iot_node_8266/README.md) |
 | 4.7 kΩ resistor | pull-up for the sensor data line |
 
 ### 4.2 Wiring
@@ -245,24 +253,19 @@ sequenceDiagram
 | GND (black) | GND |
 | DATA (yellow) | GPIO 1, plus 4.7 kΩ to 3V3 |
 
+For an ESP8266 node, the DHT11's data pin goes to **GPIO 4** (D2 on a D1 mini), with 10 kΩ to 3V3
+if it isn't a 3-pin module.
+
 Avoid GPIO 0, which is the BOOT strapping pin. Give each node its own USB supply so it keeps
 recording when the Pi loses power. For an outdoor node, keep the sensor out of direct rain; some sun
 is fine, since the hub learns when the sun is on it.
 
 ### 4.3 E-ink display (optional)
 
-A NUCLEO-U575ZI-Q board with a CY8CKIT-028-EPD e-ink shield shows the hub's pages next to the Pi.
-An HW-504 joystick drives its menu. One USB cable to the Pi carries power, data and firmware updates.
-
-| HW-504 | NUCLEO-U575ZI-Q |
-| --- | --- |
-| GND | GND |
-| +5V | **3V3** (not 5V) |
-| VRx | A6 (PB1): CN10 pin 7, beside D4 |
-| VRy | A8 (PA1): CN10 pin 11, beside D2 |
-| SW | D0 (PG8): the Arduino D0 pin |
-
-A6 and A8 are not printed on the board: they are in the row beside the Arduino pins on CN10. Details, the menu and the serial protocol are in [eink_display/README.md](eink_display/README.md).
+A NUCLEO-U575ZI-Q board with a CY8CKIT-028-EPD e-ink shield shows the hub's pages next to the Pi:
+home, each room and the Pi. The board's blue user button is the only control, and one USB cable to
+the Pi carries power, data and firmware updates. Details and the serial protocol are in
+[eink_display/README.md](eink_display/README.md).
 
 ## 5. Getting started
 
@@ -297,6 +300,9 @@ ssh -t <pi> bash iothub-ota/setup-dashboard.sh    # hub service, dashboard, ioth
 ```
 
 The dashboard is now at `http://<pi>:8080`, and at the Funnel link if you turned it on.
+
+To update later, run `iothub update` on the Pi: it downloads the latest code from GitHub and
+reinstalls the hub, keeping your settings, passwords and data.
 
 ### 5.3 Optional extras
 
@@ -336,18 +342,20 @@ ssh <pi> iothub name node1 Balcony outdoor
 ```
 
 All settings in `secrets.h` are listed in the [reference](docs/REFERENCE.md#3-node-settings).
+For an ESP8266 node, follow [iot_node_8266/README.md](iot_node_8266/README.md); after that,
+`./deploy.sh ota8266 <node>` updates it over Wi-Fi.
 
 ## 6. Everyday use
 
 ### 6.1 Name your nodes
 
-On the **Nodes** page, type a name and choose Indoor or Outdoor, or run `iothub name node1 Balcony outdoor`.
+As admin, open **Rooms → Devices** (or **System → Settings**), type a name and choose Indoor or Outdoor, or run `iothub name node1 Balcony outdoor`.
 Outdoor nodes get rain predictions, sun and dew detection and comparisons with the forecast; indoor
 nodes get ventilation, damp and heat tips. After renaming, say "Hey Google, sync my devices".
 
 ### 6.2 Turn on notifications
 
-Open the HTTPS link on the phone or laptop, sign in as admin, open **Activity** → **Phone notifications** → **Turn on**. Choose
+Open the HTTPS link on the phone or laptop, sign in as admin, open **System → Activity** → **Notifications sent to your phone** → **Phone notifications** → **Turn on**. Choose
 what that device gets: problems, rain (including questions with answer buttons), the evening summary,
 tips, and whether to stay quiet from 10 PM to 7 AM. Critical alerts always ring. On iPhone, add the
 dashboard to the Home Screen first and turn notifications on from there.
@@ -360,16 +368,21 @@ also sends) is on the **Settings** page.
 ### 6.3 Answer "did it rain?"
 
 When the forecast and an outdoor sensor disagree, the hub asks whether it rained. Tap **Yes** or
-**No** in the notification, on the Outlook card, or run `iothub rain yes`. Your answers retrain the
+**No** in the notification, on the Outlook card (History page), or run `iothub rain yes`. After Yes,
+say how heavy and when it started and stopped. You can also tell it any time under **Tell the hub**:
+"raining now", or in your own words, like "heavy rain from 3 pm to 4:30". Your answers retrain the
 rain predictor; "How it learns" on the Outlook card shows its record next to the forecast's.
 
 ### 6.4 Update firmware over Wi-Fi
 
 ```bash
-./deploy.sh ota node1      # or: ./deploy.sh ota all
+./deploy.sh ota node1      # or: ./deploy.sh ota all   (ESP32 nodes)
+./deploy.sh ota8266 all    # ESP8266 nodes
 ```
 
-It ends with `booted fw=<version>`. `./deploy.sh usb` always works as a fallback.
+It ends with `booted fw=<version>`. Nodes with the other chip are skipped. `./deploy.sh usb` always
+works as a fallback. `bash update-nodes.sh` does a full round: flashes an ESP8266 plugged in by USB,
+installs the latest `ota-push` on the Pi and updates every ESP32 over Wi-Fi.
 
 ### 6.5 Common commands
 
@@ -386,6 +399,8 @@ Run on the Pi, or from anywhere with `ssh <pi> iothub …`:
 | `iothub name <node> <Name> [indoor\|outdoor]` | friendly name and place |
 | `iothub interruptions` | power cuts, boot times, readings lost |
 | `iothub find <node>` | rainbow LED for 10 s |
+| `iothub keepawake <node\|all> auto\|always\|off` | power bank keep-awake (ESP32 firmware 1.4.3+) |
+| `iothub display` | e-ink display: board, firmware, settings, last update |
 | `iothub report` | email a report now |
 
 The full list, with node control, data export, backups and resets, is in the
@@ -405,25 +420,25 @@ The full list, with node control, data export, backups and resets, is in the
 
 ### 6.7 Install the dashboard as an app
 
-Open the HTTPS (Funnel) link. In Chrome, Edge or Android use **Install app**; on iPhone use
-Safari → Share → **Add to Home Screen**.
+Open the HTTPS (Funnel) link and use **Install app** in the side menu (or **More** on a phone). When
+the browser can't install directly, the same button explains what to do: on a plain `http://` address
+it offers the secure link, on iPhone it shows Safari → Share → **Add to Home Screen**.
 
 To let someone else open it, click **Share** at the top of the dashboard: it shows a QR code for the
 public link, ready to scan with a phone camera. Visitors see a read-only guest view.
 
 ### 6.8 E-ink display
 
-| On the board | Joystick | Blue button |
-| --- | --- | --- |
-| Pages | left / right: page · press: menu · hold: clean redraw | tap: next page |
-| Menu | up / down: move · right or press: choose · left: back | tap: next item |
+| Blue button | |
+| --- | --- |
+| tap | next page |
+| double-tap | previous page |
+| hold | menu (tap to move, hold to choose) |
 
-The menu has: go to a page, auto-cycle, refresh from the hub, invert colours, rotate joystick,
-clean screen, and About. Settings are kept on the Pi.
-
-To update the firmware, open **Hub → E-ink display** on the dashboard. You can install the
-bundled version or upload a `.bin`. From the command line, run `iothub display flash [file.bin]`.
-`iothub display build` compiles the firmware on the Pi itself.
+Changing page does a full refresh, so there is no ghosting; updates within a page are quick partial
+refreshes. Auto-cycle and inverted colours are set from **System → Hub → E-ink display** or with
+`iothub display set cycle|invert <value>`. To update the board's firmware from the Pi, run
+`iothub display flash [file.bin]`; `iothub display build` compiles it on the Pi itself.
 
 ## 7. Troubleshooting
 
@@ -441,26 +456,34 @@ bundled version or upload a `.bin`. From the command line, run `iothub display f
 | No Outlook card | needs `setup-weather.sh` and about a day of readings; rain predictions need a node marked outdoor |
 | Gaps after a power cut | normal if the node lost power too; give nodes their own supply |
 | E-ink shows "waiting for the hub" | `iothub display`: board found? `iothub display logs` for errors; replug the ST-LINK USB |
-| Joystick "not found" | wire +5V to **3V3**, check VRx/VRy/SW pins, then press RESET on the board |
 | Display firmware update fails | needs OpenOCD 0.12+: run `iothub display build` once (installs a newer one), or copy the `.bin` to the `NOD_U575ZI` USB drive |
+| The app still looks old after an update | reload once (Ctrl+Shift+R, or close and reopen the app twice on a phone); from 2.24 on, updates show up on the next open |
+| Power bank switches off while the Pi is down | update the ESP32 to 1.4.3+ and leave keep-awake on `auto` (or `always`) |
+| ESP8266 stops after an update | it was sent ESP32 firmware by an old `ota-push`: flash it over USB once, then run `bash update-nodes.sh` |
 | Under-voltage warnings | use a 5.1 V 3 A supply for the Pi |
 
 ## 8. Project layout
 
 ```
 iot_node/
-  iot_node.ino            node firmware
+  iot_node.ino            ESP32-S3 node firmware
   secrets.example.h       settings template (copy to secrets.h)
-deploy.sh                 laptop: setup, build, usb, ota, monitor
+iot_node_8266/
+  iot_node_8266.ino       ESP8266 + DHT11 node firmware
+  DHT11Test/              sensor check sketch
+  README.md               wiring, build, flash
+deploy.sh                 laptop: setup, build, usb, ota, ota8266, monitor
+update-nodes.sh           laptop: update every node and the Pi's ota-push in one go
 eink_display/
-  EinkHub/                e-ink display firmware (NUCLEO-U575ZI-Q + CY8CKIT-028-EPD, HW-504)
+  EinkHub/                e-ink display firmware (NUCLEO-U575ZI-Q + CY8CKIT-028-EPD)
   firmware/               prebuilt .bin, flashed by the Pi
-  README.md               wiring, menu, updates, serial protocol
+  README.md               pages, button, refreshing, serial protocol
 pi/
   setup-*.sh              one-time setup scripts (see Getting started)
   protect-sd.sh           SD card protection
   optimize-boot.sh        faster boot
-  ota-push                push firmware to nodes
+  ota-push                push firmware to nodes (checks the chip)
+  update.sh               update the hub from GitHub (iothub update)
   iothub                  management command
   hub_display.py          e-ink display service: pages, settings, firmware updates
   dashboard/

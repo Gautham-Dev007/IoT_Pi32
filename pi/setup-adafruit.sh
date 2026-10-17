@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# Run on the Pi:  bash ~/iothub-ota/pi/setup-adafruit.sh
+# Sends every node's temperature + humidity to Adafruit IO (the Pi's CPU temperature is optional).
+# Feeds are created automatically in a group called "iothub":
+#   iothub.node1-temp, iothub.node1-hum, iothub.node2-temp, ...
+# Free plan: 10 feeds, 30 data points/min - the hub paces itself to stay under that.
 set -euo pipefail
 [[ $EUID -ne 0 ]] || { echo "run as your normal user, not with sudo"; exit 1; }
 CONF="$HOME/.config/iothub/adafruit.env"

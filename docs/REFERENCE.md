@@ -43,10 +43,15 @@ Needs [arduino-cli](https://arduino.github.io/arduino-cli/). Reaches the Pi thro
 | `./deploy.sh setup` | install the ESP32 core and libraries (once) |
 | `./deploy.sh build` | compile only |
 | `./deploy.sh usb [port]` | build, flash over USB, open the serial monitor |
-| `./deploy.sh ota <node\|all>` | build, copy to the Pi, update over Wi-Fi |
+| `./deploy.sh ota <node\|all>` | build, copy to the Pi, update ESP32 nodes over Wi-Fi (other chips are skipped) |
+| `./deploy.sh ota8266 <node\|all>` | the same for ESP8266 nodes (`iot_node_8266`) |
 | `./deploy.sh monitor [port]` | serial monitor |
 
 Build settings: `esp32:esp32:esp32s3`, USB CDC on boot, 4 MB flash, `min_spiffs` partitions.
+ESP8266: `esp8266:esp8266:generic`, `FlashMode=dout,eesz=4M1M`.
+
+`bash update-nodes.sh` copies `~/Downloads/secrets.h` into both node folders, flashes an ESP8266
+plugged in by USB, installs the latest `ota-push` on the Pi and runs `./deploy.sh ota all`.
 
 ## 2. Pi: the `iothub` command
 
@@ -70,6 +75,7 @@ take `<node|all>` act on one node or every node.
 | --- | --- |
 | `iothub find <node>` | rainbow LED for 10 s |
 | `iothub interval <node\|all> <seconds>` | report interval (2–3600) |
+| `iothub keepawake <node\|all> <auto\|always\|off>` | power bank keep-awake (ESP32 1.4.3+): `auto` adds load only while the hub is unreachable |
 | `iothub brightness <node\|all> <0-255>` | status LED brightness |
 | `iothub reboot-node <node\|all>` | restart the ESP32 |
 | `iothub name <node> <Name> [indoor\|outdoor]` | friendly name and place, e.g. `iothub name node1 Balcony outdoor`; the ID and history stay the same; `-` as the name removes it |
@@ -106,9 +112,9 @@ Needs `setup-display.sh`.
 
 | Command | |
 | --- | --- |
-| `iothub display` | board connected, firmware, joystick, settings, last update, last firmware update |
+| `iothub display` | board connected, firmware, settings, last update, last firmware update |
 | `iothub display refresh` | send fresh pages now |
-| `iothub display set <cycle\|invert\|rotate> <value>` | `cycle` 0 / 30 / 60 / 300 s, `invert` 0 / 1, `rotate` 0–3 (×90°) |
+| `iothub display set <cycle\|invert> <value>` | `cycle` 0 / 30 / 60 / 300 s, `invert` 0 / 1 |
 | `iothub display flash [file.bin]` | update the firmware through the board's ST-LINK (no file: the bundled version); the file is checked first |
 | `iothub display build` | compile `~/iothub-app/display/EinkHub` on the Pi and offer to flash; installs arduino-cli and the STM32 core the first time |
 | `iothub display pages` | print the pages without sending them |
@@ -204,6 +210,7 @@ Send to `home/<node>/cmd` or `home/all/cmd`. Never publish commands as retained.
 | `identify` | rainbow LED for 10 s |
 | `brightness <0-255>` | LED brightness |
 | `interval <seconds>` | report interval |
+| `keepawake <auto\|always\|off>` | power bank keep-awake (ESP32), kept across restarts |
 | `name <new-id>` | rename (restarts) |
 | `clearbuffer` | drop stored offline readings |
 | `ota <url>` | update from the hub's firmware server only |
@@ -231,7 +238,7 @@ from `/api/login`.
 | `GET /api/rain` | rain `outlook` (chance in the next 2 h, reasons), `open` questions, your `recent` answers, `model` (examples, weights, "it's raining" signature), `score` (rains caught and false alarms, next to the forecast) |
 | `GET /api/health` | background jobs, storage, broker |
 | `GET /api/config` | limits and settings (no secrets) |
-| `GET /api/display` | e-ink display: `state`, `firmware`, `bundled`, `joystick`, `settings`, `pages`, `last_update`, `flashing`, `flash_result` (admins also get `flash_log` and `port`) |
+| `GET /api/display` | e-ink display: `state`, `firmware`, `bundled`, `settings`, `pages`, `last_update`, `flashing`, `flash_result` (admins also get `flash_log` and `port`) |
 | `GET /api/me` | current role |
 
 ### 7.2 Downloads
@@ -252,7 +259,9 @@ from `/api/login`.
 | `POST /api/nodes/<id>/cmd` | `{"cmd": "identify"}` | `reboot`, `info`, `identify`, `brightness N`, `interval S` |
 | `POST /api/nodes/<id>/forget` | – | remove a node from the list and clear its retained topics |
 | `POST /api/nodes/<id>/profile` | `{"name": "Balcony", "place": "outdoor"}` | friendly name and place; empty name = back to the ID |
-| `POST /api/rain/<id>/answer` | `{"answer": "yes"}` | `yes`, `no` or `unsure`. Also accepts `?a=yes&sig=…` without a session: the signed links in the phone notification's buttons |
+| `POST /api/rain/<id>/answer` | `{"answer": "yes", "amount": "heavy", "started": 1792233000, "ended": null, "note": "…"}` | `yes`, `no` or `unsure`; amount, times and note are optional. Also accepts `?a=yes&sig=…` without a session: the signed links in the phone notification's buttons |
+| `POST /api/rain/parse` | `{"text": "heavy rain from 3 pm to 4:30"}` | how the hub reads a rain report, without saving it |
+| `POST /api/rain/report` | `{"text": "…"}` | report rain (or no rain) in your own words; confirmed reports weigh most in training |
 | `POST /api/rain/retrain` | – | retrain the rain predictor now (it does this every 6 h anyway) |
 | `POST /api/inbox/read` | – | mark the inbox read |
 | `POST /api/settings` | `{"quiet_start": "22:30"}` | change one or more settings (see section 11) |
@@ -263,8 +272,7 @@ from `/api/login`.
 | `POST /api/alerts/test` | – | send a test notification |
 | `POST /api/summary/speak` | `{"day": "yesterday"}` or `{"text": "…"}` | speak on the Google speaker |
 | `POST /api/display/refresh` | – | e-ink display: send fresh pages now |
-| `POST /api/display/settings` | `{"cycle": 60, "invert": 1, "rotate": 0}` | any of the three |
-| `POST /api/display/flash` | – or the raw `.bin` (`Content-Type: application/octet-stream`, `?name=file.bin`) | update the display firmware: bundled version, or the uploaded file after checking its size, stack pointer and reset vector |
+| `POST /api/display/settings` | `{"cycle": 60, "invert": 1}` | either or both |
 | `POST /api/report/send` | `{"to": "a@b.c", "hours": 24}` | email a report |
 
 ### 7.4 Google Home

@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
+# Run on the Pi:  bash ~/iothub-ota/pi/setup-alerts.sh
+# Sets up phone notifications (ntfy, free, no account) and optional Telegram,
+# plus temperature / humidity limits. Safe to run again to change settings.
 set -euo pipefail
 [[ $EUID -ne 0 ]] || { echo "run as your normal user, not with sudo"; exit 1; }
 CONF="$HOME/.config/iothub/alerts.env"
 mkdir -p "$(dirname "$CONF")"
+# shellcheck disable=SC1090
 [[ -f $CONF ]] && source "$CONF"
 
 ask() { local v; read -rp "$1 [${2}]: " v; echo "${v:-$2}"; }

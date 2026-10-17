@@ -1,4 +1,7 @@
-const CACHE = 'iothub-v2.19';
+// IoT Hub service worker: makes the dashboard installable and lets it open with no connection.
+// The page always tries the hub first; the saved copy is only used when the hub can't be reached.
+// Live data (/api/...) is never cached, so numbers are never shown out of date without warning.
+const CACHE = 'iothub-v2.25';
 const SHELL = ['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/badge-72.png', '/qrcode.js'];
 
 self.addEventListener('install', e => {
@@ -12,13 +15,16 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
   e.respondWith(
-    fetch(e.request).then(r => {
+    // the page itself skips the browser's HTTP cache, so a hub update shows up on the next open
+    // (a navigation request can't be re-used with options, so the page is fetched by its URL)
+    (e.request.mode === 'navigate' || url.pathname === '/' ? fetch(url.href, { cache: 'no-store', credentials: 'same-origin' }) : fetch(e.request)).then(r => {
       if (r.ok && SHELL.includes(url.pathname)) { const copy = r.clone(); caches.open(CACHE).then(c => c.put(url.pathname, copy)); }
       return r;
     }).catch(() => caches.match(url.pathname === '/' || e.request.mode === 'navigate' ? '/' : url.pathname))
   );
 });
 
+// Notifications sent by the hub (Web Push). Rain questions carry Yes/No buttons that answer straight away.
 const b64 = s => Uint8Array.from(atob((s + '='.repeat((4 - s.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 self.addEventListener('push', e => {
   let d = {};

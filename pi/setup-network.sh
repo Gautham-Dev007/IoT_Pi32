@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
+# Run on the Pi:  bash ~/iothub-ota/pi/setup-network.sh
+#
+# Ethernet mode: whenever the Pi's Ethernet cable is connected, the Pi creates
+# its own Wi-Fi network "IoTHub" for the ESP32 nodes (Pi = 10.42.0.1) and uses
+# Ethernet for internet/Tailscale. When the cable is removed, the AP stops and
+# the Pi rejoins its normal Wi-Fi (your hotspot) automatically.
+# The nodes look for "IoTHub" first, then your hotspot, and find the Pi on either.
 set -euo pipefail
 [[ $EUID -ne 0 ]] || { echo "run as your normal user, not with sudo"; exit 1; }
 systemctl is-active --quiet NetworkManager || { echo "NetworkManager is not running - this needs it"; exit 1; }
 
 SSID="IoTHub"
-read -rsp "Password for the IoTHub Wi-Fi (min 8 chars): " PASS; echo
+read -rp "Password for the IoTHub Wi-Fi (min 8 chars) [iothub-nodes]: " PASS
+PASS=${PASS:-iothub-nodes}
 [[ ${#PASS} -ge 8 ]] || { echo "password must be at least 8 characters"; exit 1; }
 
-sudo apt-get install -y -qq dnsmasq-base >/dev/null
+sudo apt-get install -y -qq dnsmasq-base >/dev/null   # DHCP for the nodes
 
 sudo nmcli con delete iothub-ap >/dev/null 2>&1 || true
 sudo nmcli con add type wifi ifname wlan0 con-name iothub-ap autoconnect no ssid "$SSID" \
@@ -39,7 +47,8 @@ fi
 cat <<EOF
 
 Done.
-  - Add this to iot_node/secrets.h so the nodes can join it:
+ - The nodes' default AP settings are SSID "IoTHub", password "iothub-nodes".
+   If you chose a different password, add to iot_node/secrets.h:
        #define AP_PASS "$PASS"
    then rebuild and update the nodes.
  - Status:   nmcli -t -f NAME,DEVICE con show --active

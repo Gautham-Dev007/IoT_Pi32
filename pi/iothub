@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# iothub - one command to run and look after the IoT hub on the Raspberry Pi.
+# Installed to /usr/local/bin/iothub by setup-dashboard.sh.  Run:  iothub help
 set -uo pipefail
 
 CONF_DIR="$HOME/.config/iothub"
@@ -9,6 +11,7 @@ PORT=8080
 API="http://127.0.0.1:$PORT"
 
 if [[ -f $CONF_DIR/mqtt.env ]]; then
+  # shellcheck disable=SC1091
   source "$CONF_DIR/mqtt.env"
 fi
 M=(-h localhost -u "${MQTT_USER:-esp}" -P "${MQTT_PASS:-}")
@@ -17,7 +20,7 @@ bold() { printf '\e[1m%s\e[0m\n' "$*"; }
 die() { echo "iothub: $*" >&2; exit 1; }
 need_node() { [[ -n ${1:-} ]] || die "which node? e.g.  iothub $2 node1   (iothub nodes lists them)"; }
 valid_id() { [[ $1 =~ ^[a-z0-9_-]{1,24}$ ]] || die "'$1' is not a valid node name"; }
-send_cmd() {
+send_cmd() {  # send_cmd <node|all> <command>
   valid_id "$1"
   mosquitto_pub "${M[@]}" -t "home/$1/cmd" -m "$2" && echo "sent '$2' to $1"
 }
@@ -41,6 +44,9 @@ Nodes
   iothub interval <node|all> <s> how often it reports, in seconds (2-3600)
   iothub brightness <node|all> <0-255>   status LED brightness
   iothub reboot-node <node|all>  restart the ESP32
+  iothub keepawake <node|all> <auto|always|off>
+                                 keep a USB power bank from switching off: extra load while the hub is
+                                 unreachable (auto, the default), all the time, or never (ESP32 fw 1.4.3)
   iothub name <node> <Name> [indoor|outdoor]   friendly name and place, e.g.
                                  iothub name node1 Balcony outdoor (history and ID stay the same)
   iothub rename <node> <newname> change the node's ID itself (it restarts; history splits)
@@ -66,10 +72,10 @@ Data
                                  events and open alerts (backs up first); asks about Adafruit IO
 
 E-ink display (NUCLEO-U575ZI-Q + e-ink shield on the Pi's USB)
-  iothub display                 board connected?, firmware, joystick, settings, last update
+  iothub display                 board connected?, firmware, settings, last update
   iothub display refresh         send fresh pages now
-  iothub display set <cycle|invert|rotate> <value>
-                                 cycle 0/30/60/300 s, invert 0/1, rotate 0-3 (x90 deg)
+  iothub display set <cycle|invert> <value>
+                                 cycle 0/30/60/300 s, invert 0/1
   iothub display flash [file.bin]  update the board's firmware through its ST-LINK
                                  (no file: the firmware bundled with the hub)
   iothub display build           compile EinkHub from source on the Pi (installs the
@@ -78,6 +84,8 @@ E-ink display (NUCLEO-U575ZI-Q + e-ink shield on the Pi's USB)
   iothub display logs|restart    service log / restart the display service
 
 Hub
+  iothub update                  get the latest version from GitHub and install it (hub, dashboard,
+                                 e-ink display and its firmware); keeps settings and data
   iothub restart                 restart the hub service (dashboard, alerts, uploads)
   iothub password                change the dashboard admin password
   iothub test-alert              send a test notification to your phone
@@ -192,6 +200,7 @@ cmd_reset_all() {
   send_cmd all clearbuffer
   sleep 2
   YES=1 RESET_ALL=1 cmd_reset --events --alerts
+  # Adafruit IO history is only deleted when you say so interactively (never with --yes)
   if [[ -f $CONF_DIR/adafruit.env && ${YES:-} != 1 ]] && confirm "Also delete the history stored on Adafruit IO? (feeds are recreated automatically)"; then
     python3 - "$CONF_DIR" <<'PY'
 import json, os, shlex, sys, urllib.request, urllib.error
@@ -226,7 +235,7 @@ cmd_backup() {
   local out="$DATA_DIR/backups/readings-$(date +%Y%m%d-%H%M%S-%3N).db"
   python3 -c "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close()" "$DB" "$out" || return 1
   echo "backup saved: $out ($(du -h "$out" | cut -f1))"
-  ls -1t "$DATA_DIR"/backups/readings-*.db 2>/dev/null | tail -n +11 | xargs -r rm -f
+  ls -1t "$DATA_DIR"/backups/readings-*.db 2>/dev/null | tail -n +11 | xargs -r rm -f   # keep 10
 }
 
 cmd_export() {
@@ -250,6 +259,7 @@ cmd_password() {
 
 cmd_test_alert() {
   [[ -f $CONF_DIR/alerts.env ]] || die "alerts not set up - run: bash ~/iothub-ota/pi/setup-alerts.sh"
+  # shellcheck disable=SC1091
   source "$CONF_DIR/alerts.env"
   [[ -n ${NTFY_TOPIC:-} ]] || die "no ntfy topic set"
   curl -fsS -H "Title: [INFO] IoT Hub test" -H "Tags: information_source" \
@@ -473,6 +483,9 @@ cmd_speak() {
 DISP_STATUS="$DATA_DIR/display.json"
 DISP_REQ="$DATA_DIR/display.request"
 DISP_APP="$HOME/iothub-app/display"
+disp_queue() {   # write the request in one step (the service must never see a half-written file)
+  printf '%s\n' "$1" > "$DISP_REQ.tmp" && mv -f "$DISP_REQ.tmp" "$DISP_REQ"
+}
 
 disp_status() {
   python3 - "$DISP_STATUS" <<'PY2'
@@ -485,15 +498,14 @@ ago = lambda t: "never" if not t else ("%ds ago" % (time.time() - t) if time.tim
 s = d.get("settings", {})
 print(f"  board      : {d.get('state')}" + (f" on {d['port']}" if d.get('port') else "") + (f"  ({d['error']})" if d.get('error') else ""))
 print(f"  firmware   : EinkHub {d.get('firmware') or '?'}" + (f"   (bundled: {d['bundled']})" if d.get('bundled') else ""))
-print(f"  joystick   : {'connected' if d.get('joystick') else 'not found'}")
-print(f"  auto-cycle : {s.get('cycle') or 'off'}{' s' if s.get('cycle') else ''}   invert: {'on' if s.get('invert') else 'off'}   rotate: {s.get('rotate', 0) * 90} deg")
+print(f"  auto-cycle : {s.get('cycle') or 'off'}{' s' if s.get('cycle') else ''}   invert: {'on' if s.get('invert') else 'off'}")
 print(f"  pages      : {', '.join(d.get('pages') or []) or '-'}   updated {ago(d.get('last_update'))}")
 r = d.get("flash_result")
 if r: print(f"  last flash : {'OK' if r.get('ok') else 'FAILED'} {ago(r.get('ts'))} - {r.get('msg')}")
 PY2
 }
 
-disp_follow_flash() {
+disp_follow_flash() {   # print the flash log until the service reports it finished
   python3 - "$DISP_STATUS" "$1" <<'PY2'
 import json, sys, time
 path, t0 = sys.argv[1], float(sys.argv[2])
@@ -511,8 +523,10 @@ while time.time() < end:
         r = d.get("flash_result")
         if not d.get("flashing") and r and r.get("ts", 0) >= t0:
             sys.exit(0 if r.get("ok") else 1)
-    elif time.time() - t0 > 15 and not started:
-        print("  the display service has not picked up the request - is it running? (iothub display logs)"); sys.exit(1)
+    elif not started and time.time() - t0 > 90:
+        print("  the display service did not pick up the request in 90 s - see: iothub display logs"); sys.exit(1)
+    elif not started and int(time.time() - t0) in (15, 45) and not getattr(sys, "_said", 0) == int(time.time() - t0):
+        sys._said = int(time.time() - t0); print("  the display service is busy (sending pages or waiting for the board) - still waiting...")
     time.sleep(0.5)
 print("  timed out waiting for the flash to finish"); sys.exit(1)
 PY2
@@ -549,11 +563,11 @@ cmd_display() {
     status) bold "E-ink display"; disp_status;;
     logs) exec journalctl -u iothub-display -f -n 50;;
     restart) sudo systemctl restart iothub-display && echo "display service restarted";;
-    refresh) echo '{"action": "refresh"}' > "$DISP_REQ"; echo "queued - new pages within a few seconds";;
+    refresh) disp_queue '{"action": "refresh"}'; echo "queued - new pages within a few seconds";;
     pages) python3 "$HOME/iothub-app/hub_display.py" --dry-run;;
     set)
-      [[ ${1:-} =~ ^(cycle|invert|rotate)$ && ${2:-} =~ ^[0-9]+$ ]] || die "usage: iothub display set <cycle|invert|rotate> <value>"
-      printf '{"action": "settings", "%s": %d}\n' "$1" "$2" > "$DISP_REQ"; echo "queued - the display applies it within a few seconds";;
+      [[ ${1:-} =~ ^(cycle|invert)$ && ${2:-} =~ ^[0-9]+$ ]] || die "usage: iothub display set <cycle|invert> <value>"
+      disp_queue "$(printf '{"action": "settings", "%s": %d}' "$1" "$2")"; echo "queued - the display applies it within a few seconds";;
     flash)
       local f=${1:-$DISP_APP/EinkHub.bin} t
       [[ -f $f ]] || die "no firmware file $f"
@@ -561,7 +575,7 @@ cmd_display() {
       if systemctl is-active --quiet iothub-display; then
         f=$(realpath "$f"); [[ $f == "$DISP_APP/"* ]] || { install -m 644 "$f" "$DATA_DIR/display-upload.bin"; f="$DATA_DIR/display-upload.bin"; }
         t=$(date +%s)
-        python3 -c 'import json,sys; print(json.dumps({"action": "flash", "file": sys.argv[1], "label": sys.argv[2]}))' "$f" "$(basename "${1:-EinkHub.bin}")" > "$DISP_REQ"
+        disp_queue "$(python3 -c 'import json,sys; print(json.dumps({"action": "flash", "file": sys.argv[1], "label": sys.argv[2]}))' "$f" "$(basename "${1:-EinkHub.bin}")")"
         echo "Flashing (the screen keeps its last picture until the board restarts)..."
         disp_follow_flash "$t"
       else
@@ -582,6 +596,7 @@ case ${1:-help} in
   interval) need_node "${2:-}" interval; [[ ${3:-} =~ ^[0-9]+$ ]] || die "usage: iothub interval <node|all> <seconds>"; send_cmd "$2" "interval $3";;
   brightness) need_node "${2:-}" brightness; [[ ${3:-} =~ ^[0-9]+$ && $3 -le 255 ]] || die "usage: iothub brightness <node|all> <0-255>"; send_cmd "$2" "brightness $3";;
   reboot-node) need_node "${2:-}" reboot-node; send_cmd "$2" reboot;;
+  keepawake) need_node "${2:-}" keepawake; [[ ${3:-} =~ ^(auto|always|off)$ ]] || die "usage: iothub keepawake <node|all> <auto|always|off>"; send_cmd "$2" "keepawake $3";;
   rename) need_node "${2:-}" rename; [[ $2 != all ]] || die "rename one node at a time"; valid_id "${3:-}"; send_cmd "$2" "name $3";;
   ota) [[ $# -eq 3 ]] || die "usage: iothub ota <node|all> <firmware.bin>"; exec ota-push "$2" "$3";;
   reset-readings) shift; cmd_reset "$@";;
@@ -601,6 +616,8 @@ case ${1:-help} in
   outlook|forecast) cmd_outlook;;
   name|label) shift; cmd_name "$@";;
   display|eink) shift; cmd_display "$@";;
+  update|upgrade) shift; f="$HOME/iothub-ota/pi/update.sh"
+    if [[ -f $f ]]; then exec bash "$f" "$@"; else exec bash <(curl -fsSL https://raw.githubusercontent.com/Gautham-Dev007/IoT_Pi32/main/pi/update.sh) "$@"; fi;;
   help|-h|--help) usage;;
   *) echo "unknown command: $1"; echo; usage; exit 1;;
 esac

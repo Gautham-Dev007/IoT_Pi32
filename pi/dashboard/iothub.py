@@ -1,4 +1,16 @@
 #!/usr/bin/env python3
+"""IoT hub service for the Raspberry Pi.
+
+- Listens to the ESP32 nodes over MQTT (home/<id>/...)
+- Reads the Pi's own CPU temperature
+- Stores readings in SQLite, SD-card friendly: batched writes every few minutes (WAL),
+  raw readings for 30 days, daily min/avg/max kept forever
+- Alerts (ntfy / Telegram): Pi power loss or reboot, node offline, sensor fault,
+  temperature/humidity limits, Pi overheating / under-voltage / disk full
+- Uploads temperature + humidity to Adafruit IO (optional)
+- Emails reports with graphs (daily / on demand) and critical alerts to anyone (optional)
+- Serves the web dashboard + JSON API on port 8080
+"""
 import base64
 import bisect
 import collections
@@ -25,7 +37,6 @@ import re
 import random
 import math
 import shlex
-import struct
 import sqlite3
 import threading
 import time
@@ -43,7 +54,7 @@ DATA_DIR = os.path.join(HOME, "iothub-data")
 DB_PATH = os.path.join(DATA_DIR, "readings.db")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
-HUB_VERSION = "2.20"
+HUB_VERSION = "2.25"
 PI_ID = "pi"
 PI_EVERY_S = 10
 ID_RE = re.compile(r"^[a-z0-9_-]{1,24}$")
@@ -53,6 +64,7 @@ log = logging.getLogger("iothub")
 
 
 def load_env(name):
+    """Read KEY=value lines (the shell-style files written by the setup scripts)."""
     out = {}
     path = os.path.join(CONF_DIR, name)
     if not os.path.exists(path):
@@ -64,7 +76,7 @@ def load_env(name):
                 continue
             k, v = line.split("=", 1)
             parts = shlex.split(v) if v.strip() else [""]
-            out[k.strip()] = " ".join(parts)
+            out[k.strip()] = " ".join(parts)  # keeps "a@x.com, b@y.com" together
     return out
 
 
@@ -73,19 +85,23 @@ cfg = {**load_env("mqtt.env"), **load_env("dashboard.env"),
        **load_env("google.env"), **load_env("speaker.env"), **load_env("weather.env")}
 MQTT_USER = cfg.get("MQTT_USER", "esp")
 MQTT_PASS = cfg.get("MQTT_PASS", "")
-DASH_PASSWORD = cfg.get("DASH_PASSWORD", "")
+DASH_PASSWORD = cfg.get("DASH_PASSWORD", "")      # admin password (full control)
 PORT = int(cfg.get("DASH_PORT", "8080"))
-KEEP_DAYS = int(cfg.get("RAW_KEEP_DAYS", "30"))
-FLUSH_S = int(float(cfg.get("FLUSH_MINUTES", "1")) * 60)
+KEEP_DAYS = int(cfg.get("RAW_KEEP_DAYS", "30"))        # raw readings; daily summaries are kept forever
+FLUSH_S = int(float(cfg.get("FLUSH_MINUTES", "1")) * 60)  # how often readings are written to the SD card
 HEARTBEAT_PATH = os.path.join(DATA_DIR, "heartbeat.json")
-FILL_S = int(float(cfg.get("FILL_MAX_MINUTES", "15")) * 60)
+FILL_S = int(float(cfg.get("FILL_MAX_MINUTES", "15")) * 60)  # gaps up to this long are estimated on charts
 
+# ---------------------------------------------------------------- storage
+# SD cards wear out from many small writes. Readings are collected in RAM and written
+# in one transaction every FLUSH_MINUTES (and on shutdown), instead of one write each.
 os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(CONF_DIR, exist_ok=True)
 db_recovered = None
 
 
 def _open_db():
+    """Open the database; if the file is damaged (e.g. by a power cut), set it aside and start fresh."""
     global db_recovered
     try:
         con = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=10)
@@ -111,10 +127,11 @@ with db_lock:
     db.execute("PRAGMA synchronous=NORMAL")
     db.execute("CREATE TABLE IF NOT EXISTS readings (ts REAL, node TEXT, value REAL)")
     cols = [r[1] for r in db.execute("PRAGMA table_info(readings)")]
-    if "metric" not in cols:
+    if "metric" not in cols:  # v1.2: temperature and humidity in one table
         db.execute("ALTER TABLE readings ADD COLUMN metric TEXT NOT NULL DEFAULT 'temp'")
     db.execute("CREATE INDEX IF NOT EXISTS idx_ts ON readings(ts)")
-    db.execute("CREATE INDEX IF NOT EXISTS idx_node_ts ON readings(node, metric, ts)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_node_ts ON readings(node, metric, ts)")  # per-node gap checks
+    # v2.6: every Pi power cut / reboot / crash, and every node restart
     db.execute("CREATE TABLE IF NOT EXISTS outages (id INTEGER PRIMARY KEY, kind TEXT, detected REAL, "
                "last_alive REAL, boot_at REAL, hub_at REAL, down_s REAL, boot_s REAL, clock_s REAL, "
                "first_data_s REAL, lost INTEGER, recovered INTEGER, detail TEXT, analysed INTEGER DEFAULT 0)")
@@ -125,7 +142,7 @@ with db_lock:
     db.execute("CREATE TABLE IF NOT EXISTS events (ts REAL, node TEXT, kind TEXT, level TEXT, msg TEXT)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_ev_ts ON events(ts)")
     ev_cols = [r[1] for r in db.execute("PRAGMA table_info(events)")]
-    if "category" not in ev_cols:
+    if "category" not in ev_cols:  # v2.0: categorise older events too
         db.execute("ALTER TABLE events ADD COLUMN category TEXT NOT NULL DEFAULT 'system'")
         for kind, cat in {"power": "power", "boot": "power", "shutdown": "power", "pi_power": "power",
                           "offline": "connectivity", "mqtt": "connectivity", "sensor": "sensor",
@@ -134,6 +151,9 @@ with db_lock:
             db.execute("UPDATE events SET category = ? WHERE kind = ?", (cat, kind))
     db.commit()
 
+# ---------------------------------------------------------------- settings (changed from the dashboard)
+# The setup scripts' .env files give the starting values; anything changed on the Settings page is kept
+# in the database and wins over them.
 def _cfg_bool(k, default=True):
     v = cfg.get(k)
     return default if v in (None, "") else v.lower() in ("1", "yes", "true", "on")
@@ -146,13 +166,13 @@ def _cfg_num(k):
         return None
 
 
-SETTINGS = {
-    "ntfy_mode": (str, cfg.get("NTFY_MODE", "auto")),
+SETTINGS = {  # key: (type, default)
+    "ntfy_mode": (str, cfg.get("NTFY_MODE", "auto")),  # auto | all | critical | off
     "quiet_start": (str, cfg.get("QUIET_START", "22:00")),
     "quiet_end": (str, cfg.get("QUIET_END", "07:00")),
     "max_per_hour": (int, int(_cfg_num("MAX_PUSH_PER_HOUR") or 4)),
     "offline_push_min": (int, int(_cfg_num("OFFLINE_PUSH_MIN") or 5)),
-    "recovery": (str, cfg.get("RECOVERY_PUSH", "pushed")),
+    "recovery": (str, cfg.get("RECOVERY_PUSH", "pushed")),  # pushed | always | never
     "summary_time": (str, cfg.get("SUMMARY_TIME", "21:00")),
     "summary_push": (bool, _cfg_bool("SUMMARY_PUSH")),
     "rain_alerts": (bool, _cfg_bool("RAIN_ALERTS")),
@@ -177,6 +197,7 @@ def all_settings():
 
 
 def save_settings(changes):
+    """Validate and store; returns the error text or None."""
     clean = {}
     for k, v in changes.items():
         if k not in SETTINGS:
@@ -231,15 +252,17 @@ def _apply_settings():
 
 METRICS = {"temp": (-55, 125), "hum": (0, 100)}
 INSERT = "INSERT INTO readings (ts, node, value, metric) VALUES (?,?,?,?)"
-pending = []
+pending = []  # (ts, node, value, metric) waiting for the next flush
 pend_lock = threading.Lock()
 storage_state = {"last_flush": None, "rows_written": 0, "error": None}
-MAX_PENDING = 500000
+MAX_PENDING = 500000  # ~1 day of 50 sensors at 10 s; oldest dropped beyond that
 
 
+# The Pi has no clock battery: after a power cut it boots with an old time until network time
+# arrives. Readings taken before that are held with a monotonic stamp and dated afterwards.
 clock = {"ok": False, "since": None, "verified": False}
-presync = []
-presync_backlog = []
+presync = []          # (monotonic, node, value, metric)
+presync_backlog = []  # (monotonic, nid, payload)
 PROC_UP_AT_START = float(open("/proc/uptime").read().split()[0]) if os.path.exists("/proc/uptime") else 0.0
 MONO_AT_START = time.monotonic()
 
@@ -248,7 +271,7 @@ def uptime_now():
     return PROC_UP_AT_START + (time.monotonic() - MONO_AT_START)
 
 
-try:
+try:  # how the previous run ended - read before anything overwrites it
     with open(HEARTBEAT_PATH) as _f:
         PREV_HEARTBEAT = json.load(_f)
 except (OSError, ValueError):
@@ -264,6 +287,7 @@ def store(node, value, ts, metric="temp"):
 
 
 def clock_ready(verified=True):
+    """Clock is trusted from now on: date the readings held since boot."""
     wall, mono = time.time(), time.monotonic()
     with pend_lock:
         for m, n, v, me in presync:
@@ -287,12 +311,13 @@ def day_of(ts):
 
 def day_bounds(day):
     start = time.mktime(time.strptime(day, "%Y-%m-%d"))
-    nxt = time.localtime(start + 90000)
+    nxt = time.localtime(start + 90000)  # +25 h, then back to midnight (DST-safe)
     end = time.mktime((nxt.tm_year, nxt.tm_mon, nxt.tm_mday, 0, 0, 0, 0, 0, -1))
     return start, end
 
 
 def update_daily(day):
+    """Recompute one day's min/avg/max from raw readings. Caller holds db_lock."""
     start, end = day_bounds(day)
     db.execute("DELETE FROM daily WHERE day = ?", (day,))
     db.execute("INSERT INTO daily SELECT ?, node, metric, MIN(value), MAX(value), AVG(value), COUNT(*) "
@@ -310,7 +335,7 @@ def flush():
             with db_lock:
                 db.executemany(INSERT, rows)
                 for d in days:
-                    if day_bounds(d)[0] >= cutoff:
+                    if day_bounds(d)[0] >= cutoff:  # only days we still hold complete raw data for
                         update_daily(d)
                 db.commit()
         except sqlite3.Error as e:
@@ -319,7 +344,7 @@ def flush():
                     db.rollback()
                 except sqlite3.Error:
                     pass
-            with pend_lock:
+            with pend_lock:  # keep the readings in RAM and try again next time
                 pending[:0] = rows
                 del pending[:-MAX_PENDING]
             storage_state["error"] = str(e)
@@ -332,6 +357,7 @@ def flush():
 
 
 def rebuild_daily():
+    """Fill the daily table for days that have raw readings but no summary yet."""
     with db_lock:
         days = [r[0] for r in db.execute(
             "SELECT DISTINCT date(ts, 'unixepoch', 'localtime') FROM readings "
@@ -344,6 +370,7 @@ def rebuild_daily():
 
 
 def store_backlog(nid, payload, received):
+    """Readings a node saved while the hub was away: [[epoch or -seconds_ago, temp, hum?], ...]"""
     try:
         items = json.loads(payload).get("r", [])
     except (ValueError, AttributeError):
@@ -356,7 +383,7 @@ def store_backlog(nid, payload, received):
             h = float(item[2]) if len(item) > 2 and item[2] is not None else None
         except (TypeError, ValueError, IndexError):
             continue
-        ts = t if t > 1e9 else received + t
+        ts = t if t > 1e9 else received + t  # negative = seconds before now
         if not (oldest < ts <= received + 60 and -55 <= v <= 125):
             continue
         rows.append((ts, nid, v, "temp"))
@@ -369,6 +396,8 @@ def store_backlog(nid, payload, received):
 
 
 def _drop_known(nid, rows):
+    """Nodes resend their last few minutes after every reconnect (the hub may have lost them in a
+    power cut). Keep only readings the hub doesn't already have, on disk or in memory."""
     if not rows:
         return rows
     iv = _node_interval(nid)
@@ -390,7 +419,7 @@ def _drop_known(nid, rows):
         lst = have[r[3]]
         i = bisect.bisect_left(lst, r[0] - tol)
         if i < len(lst) and lst[i] <= r[0] + tol:
-            continue
+            continue  # already have this one
         bisect.insort(lst, r[0])
         out.append(r)
     return out
@@ -403,7 +432,7 @@ def pending_between(start, end, metric=None):
 
 def write_heartbeat(clean):
     if not clock["ok"]:
-        return
+        return  # a wrong clock here would make the next power-cut report nonsense
     tmp = HEARTBEAT_PATH + ".tmp"
     try:
         with open(tmp, "w") as f:
@@ -413,8 +442,9 @@ def write_heartbeat(clean):
         log.warning("heartbeat write failed: %s", e)
 
 
+# ---------------------------------------------------------------- live state
 state_lock = threading.Lock()
-nodes = {}
+nodes = {}  # id -> dict
 
 
 def node(nid):
@@ -435,6 +465,7 @@ def load_last_readings():
             n["temp"], n["temp_ts"] = value, ts
 
 
+# ---------------------------------------------------------------- MQTT
 def on_connect(client, userdata, flags, reason_code, properties=None):
     if getattr(reason_code, "is_failure", False) or (isinstance(reason_code, int) and reason_code):
         log.error("MQTT connect failed: %s", reason_code)
@@ -443,6 +474,7 @@ def on_connect(client, userdata, flags, reason_code, properties=None):
     client.subscribe([("home/#", 0)] + [(t, 0) for t in SYS_TOPICS])
 
 
+# Mosquitto publishes its own stats under $SYS every ~10 s
 SYS_TOPICS = {
     "$SYS/broker/clients/connected": "clients_connected",
     "$SYS/broker/clients/total": "clients_total",
@@ -467,10 +499,10 @@ def on_message(client, userdata, msg):
     backlog = None
     with state_lock:
         if sub == "status" and payload == "":
-            nodes.pop(nid, None)
+            nodes.pop(nid, None)  # node renamed: its old retained topics were cleared
             return
         if sub.endswith("/set") or sub == "cmd":
-            return
+            return  # commands going *to* the node
         n = node(nid)
         n["seen"] = now
         if sub in METRICS:
@@ -487,7 +519,7 @@ def on_message(client, userdata, msg):
                 n["hum"] = v
         elif sub == "status":
             if payload == "online" and n["status"] != "online":
-                publish_time()
+                publish_time()  # let the node set its clock right away
             n["status"] = payload
         elif sub == "backlog":
             backlog = payload
@@ -522,7 +554,7 @@ def on_message(client, userdata, msg):
         backlog_totals[nid] = backlog_totals.get(nid, 0) + count
         backlog_since_start[nid] = backlog_since_start.get(nid, 0) + count
         if not count:
-            return
+            return  # everything resent was already here
         with state_lock:
             ev = node(nid)["events"]
             if ev and ev[0]["kind"] == "backlog":
@@ -537,7 +569,7 @@ def on_message(client, userdata, msg):
 def make_mqtt():
     try:
         c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="iothub-bridge")
-    except AttributeError:
+    except AttributeError:  # paho-mqtt 1.x
         c = mqtt.Client(client_id="iothub-bridge")
     c.username_pw_set(MQTT_USER, MQTT_PASS)
     c.on_connect = on_connect
@@ -552,6 +584,7 @@ mq = None
 
 
 def publish_time():
+    """Nodes use this to timestamp offline readings when they can't reach NTP."""
     if mq is not None and mq.is_connected() and clock["ok"] and clock["verified"]:
         mq.publish("home/hub/time", str(int(time.time())))
 
@@ -568,6 +601,7 @@ def publish(topic, payload):
     return mq.publish(topic, payload).rc == mqtt.MQTT_ERR_SUCCESS
 
 
+# ---------------------------------------------------------------- Pi itself
 def pi_cpu_temp():
     with open("/sys/class/thermal/thermal_zone0/temp") as f:
         return int(f.read().strip()) / 1000.0
@@ -575,7 +609,7 @@ def pi_cpu_temp():
 
 _prev_cpu = None
 _prev_net = None
-_slow = {"ts": 0}
+_slow = {"ts": 0}  # values refreshed once a minute
 STARTED = time.time()
 
 
@@ -653,7 +687,7 @@ THROTTLE_BITS = {0: "under-voltage", 1: "freq capped", 2: "throttled", 3: "soft 
 
 
 def _throttled():
-    out = _run(["vcgencmd", "get_throttled"])
+    out = _run(["vcgencmd", "get_throttled"])  # e.g. throttled=0x50000
     if "=" not in out:
         return None
     v = int(out.split("=")[1], 16)
@@ -723,7 +757,7 @@ def pi_loop():
             info = pi_info()
             with state_lock:
                 node(PI_ID).update(status="online", info=info, seen=now)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             log.warning("Pi stats failed: %s", e)
         try:
             t = round(pi_cpu_temp(), 2)
@@ -738,14 +772,15 @@ def pi_loop():
         time.sleep(PI_EVERY_S / 2)
 
 
+# ---------------------------------------------------------------- Adafruit IO
 AIO_USER = cfg.get("AIO_USERNAME", "")
 AIO_KEY = cfg.get("AIO_KEY", "")
 AIO_GROUP = cfg.get("AIO_GROUP", "iothub")
 AIO_BASE = cfg.get("AIO_BASE", "https://io.adafruit.com/api/v2").rstrip("/")
-AIO_MAX_FEEDS = int(cfg.get("AIO_MAX_FEEDS", "10"))
-AIO_RATE = int(cfg.get("AIO_POINTS_PER_MIN", "24"))
+AIO_MAX_FEEDS = int(cfg.get("AIO_MAX_FEEDS", "10"))   # free plan: 10 feeds
+AIO_RATE = int(cfg.get("AIO_POINTS_PER_MIN", "24"))   # free plan: 30/min, keep a margin
 AIO_FEEDS_PATH = os.path.join(CONF_DIR, "adafruit_feeds.json")
-AIO_INCLUDE_PI = cfg.get("AIO_INCLUDE_PI", "no").lower() in ("1", "yes", "true")
+AIO_INCLUDE_PI = cfg.get("AIO_INCLUDE_PI", "no").lower() in ("1", "yes", "true")  # sensors first: Pi CPU temp off by default
 aio_state = {"last_ok": None, "last_error": None, "feeds": [], "skipped": []}
 
 
@@ -762,6 +797,7 @@ AIO_ERR = {401: "wrong username or key", 403: "key not allowed for this account"
 
 
 def _aio_load_cache():
+    """name -> full feed key (e.g. 'node1-temp' -> 'iothub.node1-temp'). Older versions stored a list."""
     try:
         with open(AIO_FEEDS_PATH) as f:
             data = json.load(f)
@@ -781,6 +817,7 @@ def _aio_save_cache(cache):
 
 
 def _aio_feed_key(name, cache):
+    """Find or create the feed for `name` in the group, using the key Adafruit IO actually assigns."""
     if name in cache:
         return cache[name]
     try:
@@ -806,6 +843,9 @@ def _aio_feed_key(name, cache):
 
 
 def adafruit_loop():
+    """Every cycle, send the latest temp/hum of every node (one data point per feed).
+    Each feed is handled on its own, so one bad feed can't hide the others, and the status
+    shown on the dashboard always describes the most recent cycle only."""
     cache = _aio_load_cache()
     while True:
         values = []
@@ -816,7 +856,7 @@ def adafruit_loop():
                     continue
                 if n["temp"] is None or now - (n["temp_ts"] or 0) > 120:
                     continue
-                safe = re.sub(r"[^a-z0-9-]", "-", nid.lower())
+                safe = re.sub(r"[^a-z0-9-]", "-", nid.lower())  # feed keys allow a-z 0-9 and dashes
                 values.append((f"{safe}-temp", round(n["temp"], 2)))
                 if n.get("hum") is not None and nid != PI_ID:
                     values.append((f"{safe}-hum", round(n["hum"], 1)))
@@ -835,18 +875,20 @@ def adafruit_loop():
                     _aio("POST", f"/feeds/{key}/data", {"value": v})
                     sent.append(name)
                 except urllib.error.HTTPError as e:
-                    if e.code == 404:
+                    if e.code == 404:  # feed was deleted or renamed on Adafruit IO: recreate it next cycle
                         cache.pop(name, None)
                         _aio_save_cache(cache)
                     errors.append(f"{name}: {AIO_ERR.get(e.code, f'HTTP {e.code}')}")
                     if e.code in (401, 403, 429):
                         cycle = 90 if e.code == 429 else cycle
-                        break
-                except Exception as e:
+                        break  # same answer for every feed
+                except Exception as e:  # noqa: BLE001  (no internet etc.)
                     errors.append(f"{type(e).__name__}: {e}"[:100])
                     break
             if sent:
                 aio_state.update(last_ok=time.time(), feeds=sent)
+            # only report a problem that happened in THIS cycle; a 404 that was fixed by
+            # recreating the feed is retried next cycle and clears itself
             real = [e for e in errors if "HTTP 404" not in e] or (errors if not sent else [])
             aio_state["last_error"] = "; ".join(real)[:160] or None
             aio_state["skipped"] = skipped
@@ -855,6 +897,7 @@ def adafruit_loop():
         time.sleep(cycle)
 
 
+# ---------------------------------------------------------------- alerts & notifications
 NTFY_TOPIC = cfg.get("NTFY_TOPIC", "")
 NTFY_SERVER = cfg.get("NTFY_SERVER", "https://ntfy.sh").rstrip("/")
 NTFY_TOKEN = cfg.get("NTFY_TOKEN", "")
@@ -875,17 +918,17 @@ LIMITS = {"temp_high": setting("temp_high"), "temp_low": setting("temp_low"),
 PI_TEMP_HIGH = _limit("PI_TEMP_HIGH") or 75.0
 DISK_FULL_PCT = _limit("DISK_FULL_PCT") or 90.0
 OFFLINE_AFTER = int((_limit("OFFLINE_AFTER_MIN") or 2) * 60)
-STARTUP_GRACE = 90
+STARTUP_GRACE = 90  # give nodes time to reconnect after the hub starts
 
 notify_q = queue.Queue(maxsize=200)
 notify_state = {"last_ok": None, "last_error": None, "channels": [c for c, on in
                 (("ntfy", NTFY_TOPIC), ("telegram", TG_TOKEN and TG_CHAT)) if on]}
-active_alerts = {}
+active_alerts = {}  # key -> {...}
 backlog_totals = {}
-backlog_since_start = {}
+backlog_since_start = {}  # node -> readings restored from its flash since this hub start
 LEVEL_PRIO = {"crit": "urgent", "warn": "high", "ok": "default", "info": "low"}
 LEVEL_NAME = {"crit": "CRITICAL", "warn": "WARNING", "ok": "RESOLVED", "info": "INFO"}
-CATEGORIES = {
+CATEGORIES = {  # event kind -> category shown on the dashboard
     "power": "power", "pi_power": "power", "boot": "power", "shutdown": "power", "login": "security",
     "offline": "connectivity", "mqtt": "connectivity",
     "sensor": "sensor",
@@ -898,7 +941,7 @@ LEVEL_TAG = {"crit": "rotating_light", "warn": "warning", "ok": "white_check_mar
 
 
 def _ascii(t):
-    return t.encode("ascii", "replace").decode()
+    return t.encode("ascii", "replace").decode()  # HTTP headers must be ASCII
 
 
 def _send(title, body, level, actions=None):
@@ -917,6 +960,7 @@ def _send(title, body, level, actions=None):
 
 
 def notify_loop():
+    """Sends queued notifications; keeps retrying while the internet is down."""
     while True:
         item = notify_q.get()
         delay = 5
@@ -925,12 +969,21 @@ def notify_loop():
                 _send(*item)
                 notify_state.update(last_ok=time.time(), last_error=None)
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 notify_state["last_error"] = str(e)[:120]
                 time.sleep(delay)
                 delay = min(delay * 2, 300)
 
 
+# ---------------------------------------------------------------- the notification gate
+# Everything that could reach a phone comes through here. Every message is kept in the inbox (the bell on
+# the dashboard); only the ones worth interrupting you for are pushed:
+#  - a node must be gone for a few minutes before "offline" is pushed; a quick blip stays in the inbox
+#  - the same thing isn't pushed twice within its cool-down, even across hub restarts
+#  - something that keeps flipping (offline / back / offline) is pushed once as "keeps dropping out"
+#  - at most a few non-critical pushes an hour; quiet hours make the rest arrive silently
+#  - "back to normal" is only pushed if the problem itself was pushed
+#  - phones with the app installed don't also get the same thing from ntfy (unless you want that)
 COOLDOWN = {"problems": 30 * 60, "rain": 3 * 3600, "tips": 12 * 3600, "summary": 18 * 3600, "system": 6 * 3600}
 with db_lock:
     db.execute("CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY, ts REAL, title TEXT, body TEXT, "
@@ -938,7 +991,7 @@ with db_lock:
     db.execute("CREATE INDEX IF NOT EXISTS idx_notif ON notifications(key, ts)")
     db.commit()
 gate_lock = threading.Lock()
-_held = {}
+_held = {}  # key -> (release_at, notification id, dispatch args)
 
 
 def _hm_to_min(s):
@@ -976,6 +1029,7 @@ def _cat_of(level, category, push):
 
 
 def _decide(now, key, level, cat, hold):
+    """(push?, reason) for a new message."""
     with db_lock:
         recent = db.execute("SELECT ts, level, pushed FROM notifications WHERE key = ? AND ts > ? ORDER BY ts DESC",
                             (key, now - 3 * 3600)).fetchall()
@@ -1012,7 +1066,7 @@ def notify(title, body, level="warn", category="", actions=None, push=None, key=
     cat = _cat_of(level, category, push)
     key = key or push.get("tag") or title
     with gate_lock:
-        if level == "ok" and key in _held:
+        if level == "ok" and key in _held:  # it fixed itself before anyone was told
             _, nid_, _a = _held.pop(key)
             with db_lock:
                 db.execute("UPDATE notifications SET why = 'fixed itself quickly' WHERE id = ?", (nid_,))
@@ -1060,7 +1114,7 @@ def _dispatch(title, body, level, cat, key, url, actions, push):
     try:
         webpush(title, body, level, "", cat=cat, tag=push.get("tag") or key, url=url,
                 actions=push.get("actions"), answer=push.get("answer"))
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         log.warning("web push not queued: %s", e)
     if not notify_state["channels"] or not _ntfy_wants(level):
         return
@@ -1073,6 +1127,7 @@ def _dispatch(title, body, level, cat, key, url, actions, push):
 
 
 def gate_loop():
+    """Release held notifications whose problem is still there."""
     while True:
         time.sleep(10)
         now = time.time()
@@ -1105,6 +1160,8 @@ def recently_pushed(key, seconds):
                           (key, time.time() - seconds)).fetchone() is not None
 
 
+
+
 def log_event(nid, kind, level, msg, push=False, title=None, key=None, hold=0):
     now = time.time()
     category = CATEGORIES.get(kind, "system")
@@ -1112,7 +1169,7 @@ def log_event(nid, kind, level, msg, push=False, title=None, key=None, hold=0):
         with db_lock:
             db.execute("INSERT INTO events (ts, node, kind, level, msg, category) VALUES (?,?,?,?,?,?)",
                        (now, nid, kind, level, msg, category))
-            db.commit()
+            db.commit()  # events are rare; writing them straight away is fine
     except sqlite3.Error as e:
         log.error("could not save event (%s): %s", e, msg)
     log.info("event [%s/%s] %s: %s", category, level, nid, msg)
@@ -1140,6 +1197,7 @@ alerts_lock = threading.RLock()
 
 
 def save_active_alerts():
+    """Persist open alerts so a restart doesn't re-send them (tiny file, written only on change)."""
     tmp = ACTIVE_PATH + ".tmp"
     try:
         with open(tmp, "w") as f:
@@ -1162,6 +1220,8 @@ def load_active_alerts():
 
 
 class Condition:
+    """An alert that must stay true for `delay` seconds before firing, and notifies once
+    when it starts and once when it clears."""
     pending_since = {}
 
     @classmethod
@@ -1183,7 +1243,7 @@ class Condition:
                     if REPORT_ALERTS and level == "crit":
                         queue_email("alert", alert={"node": nid, "level": level, "title": title, "msg": msg})
                 elif a is not None:
-                    a["msg"] = msg
+                    a["msg"] = msg  # keep the latest value in the text
                     a["last"] = now
             else:
                 cls.pending_since.pop(key, None)
@@ -1238,7 +1298,7 @@ def check_alerts():
             name = "Temperature" if metric == "temp" else "Humidity"
             k_hi, k_lo = f"{metric}_high:{nid}", f"{metric}_low:{nid}"
             if hi is not None and val is not None:
-                bad = val > hi or (k_hi in active_alerts and val > hi - 0.5)
+                bad = val > hi or (k_hi in active_alerts and val > hi - 0.5)  # 0.5 hysteresis
                 Condition.check(k_hi, bad, 60, nid, "warn", f"{nm} {name.lower()} high",
                                 f"{name} at {nm}: {val} {unit} (limit {hi:g})", f"{name} at {nm} back below {hi:g}")
             if lo is not None and val is not None:
@@ -1248,7 +1308,7 @@ def check_alerts():
     with alerts_lock:
         gone = [k for k, a in active_alerts.items() if a["node"] not in snap and a["node"] != PI_ID]
         for key in gone:
-            active_alerts.pop(key, None)
+            active_alerts.pop(key, None)  # node was removed from the dashboard
         if gone:
             save_active_alerts()
     if storage_state.get("error"):
@@ -1275,9 +1335,11 @@ def _ntp_synced():
 
 
 def startup_report():
+    """Work out why the hub (re)started - first run, clean reboot, service restart, crash or power
+    cut - and record it with how long the Pi was down and how long it took to boot."""
     global CURRENT_OUTAGE
     if not clock["ok"]:
-        for _ in range(36):
+        for _ in range(36):  # the Pi has no clock battery: wait up to 3 min for network time
             if _ntp_synced():
                 break
             time.sleep(5)
@@ -1287,8 +1349,8 @@ def startup_report():
     hb = PREV_HEARTBEAT
     now = time.time()
     up = uptime_now()
-    booted_at = now - up
-    hub_at = now - (up - PROC_UP_AT_START)
+    booted_at = now - up                          # kernel start
+    hub_at = now - (up - PROC_UP_AT_START)        # this service started
     fresh_boot = PROC_UP_AT_START < 600
     if hb is None:
         kind = "first"
@@ -1331,18 +1393,19 @@ def alert_loop():
     while True:
         try:
             check_alerts()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             log.error("alert check failed: %s", e)
         time.sleep(15)
 
 
 def on_shutdown(signum, frame):
+    """systemd stop / reboot / shutdown: save everything and mark the stop as clean."""
     try:
         stopping = _run(["systemctl", "is-system-running"]) == "stopping"
         if stopping and notify_state["channels"]:
             try:
                 _send("IoT Hub: Pi shutting down", f"Clean shutdown/reboot at {fmt_time(time.time())}", "info")
-            except Exception:
+            except Exception:  # noqa: BLE001
                 pass
         if stopping:
             log_event(PI_ID, "shutdown", "info", "Pi shutting down / rebooting")
@@ -1352,16 +1415,17 @@ def on_shutdown(signum, frame):
         os._exit(0)
 
 
+# ---------------------------------------------------------------- email reports
 SMTP_HOST = cfg.get("SMTP_HOST", "smtp.gmail.com")
 SMTP_PORT = int(cfg.get("SMTP_PORT", "587") or 587)
 SMTP_USER = cfg.get("SMTP_USER", "")
-SMTP_PASS = cfg.get("SMTP_PASS", "").replace(" ", "")
+SMTP_PASS = cfg.get("SMTP_PASS", "").replace(" ", "")  # Gmail shows app passwords with spaces
 REPORT_TO = [a.strip() for a in cfg.get("REPORT_TO", "").split(",") if "@" in a]
-REPORT_TIME = cfg.get("REPORT_TIME", "")
+REPORT_TIME = cfg.get("REPORT_TIME", "")          # "08:00" = daily report, empty = off
 REPORT_ALERTS = cfg.get("REPORT_ALERTS", "yes").lower() in ("1", "yes", "true")
 SITE_NAME = cfg.get("SITE_NAME", "IoT Hub")
 PUBLIC_URL = cfg.get("PUBLIC_URL", "")
-REPORT_REQ = os.path.join(DATA_DIR, "report.request")
+REPORT_REQ = os.path.join(DATA_DIR, "report.request")  # written by `iothub report`
 REPORT_STATE = os.path.join(DATA_DIR, "report_state.json")
 email_q = queue.Queue(maxsize=50)
 email_state = {"enabled": bool(SMTP_USER and SMTP_PASS and REPORT_TO), "last_ok": None, "last_error": None,
@@ -1370,6 +1434,7 @@ SERIES_COLORS = ["#0d7480", "#c0362c", "#6b4fbb", "#b26a00", "#2a7fd4", "#8a5a2b
 
 
 def _period_rows(start, end, node_ids=None):
+    """Readings in [start, end) from disk plus the ones still in memory."""
     with db_lock:
         rows = db.execute("SELECT ts, node, value, metric FROM readings WHERE ts >= ? AND ts < ? ORDER BY ts",
                           (start, end)).fetchall()
@@ -1379,6 +1444,7 @@ def _period_rows(start, end, node_ids=None):
 
 
 def _render_chart(rows, start, end):
+    """Temperature and humidity panels as a PNG. Returns None if matplotlib is missing."""
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -1402,7 +1468,7 @@ def _render_chart(rows, start, end):
                 continue
             xs, ys, prev = [], [], None
             gap = max(600, (end - start) / 100)
-            for t, v in pts:
+            for t, v in pts:  # break the line across gaps so missing data is visible
                 if prev is not None and t - prev > gap:
                     xs.append(datetime.fromtimestamp(prev + 1)); ys.append(float("nan"))
                 xs.append(datetime.fromtimestamp(t)); ys.append(v); prev = t
@@ -1462,12 +1528,12 @@ def build_report(hours=24, node_ids=None, title=None, intro=None):
         try:
             summ = build_summary(day_of(end - 60))
             summ_lines = [(sec["title"], ln) for sec in summ["sections"] for ln in sec["lines"]]
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             log.warning("summary for report failed: %s", e)
     period = f"{fmt_time(start)} to {fmt_time(end)}"
     title = title or f"{SITE_NAME} report"
-    esc = lambda t: str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    f1 = lambda v: "-" if v is None else f"{v:.1f}"
+    esc = lambda t: str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")  # noqa: E731
+    f1 = lambda v: "-" if v is None else f"{v:.1f}"  # noqa: E731
 
     summ_html = ""
     if summ_lines:
@@ -1551,6 +1617,7 @@ def queue_email(kind, **kw):
 
 
 def email_loop():
+    """Builds and sends queued emails; keeps retrying while the internet is down."""
     while True:
         kind, kw = email_q.get()
         to = kw.get("to") or REPORT_TO
@@ -1558,14 +1625,14 @@ def email_loop():
             hours = kw.get("hours", 24)
             subject = f"{SITE_NAME}: {'daily ' if kw.get('daily') else ''}report for {time.strftime('%d %b %Y')}"
             html, text, png, csvb = build_report(hours)
-        else:
+        else:  # alert
             a = kw["alert"]
             word = {"crit": "PROBLEM", "warn": "Warning", "ok": "Resolved"}.get(a["level"], "Notice")
             subject = f"{SITE_NAME} {word}: {a['title']}"
             html, text, png, csvb = build_report(6, [a["node"]] if a["node"] != PI_ID else None,
                                                  title=f"{word}: {a['title']}", intro=a["msg"])
         delay = 30
-        for _ in range(12):
+        for _ in range(12):  # retry for about an hour
             try:
                 send_email(to, subject, html, text, png, csvb, f"readings-{time.strftime('%Y%m%d-%H%M')}.csv")
                 email_state.update(last_ok=time.time(), last_error=None, last_subject=subject)
@@ -1574,8 +1641,8 @@ def email_loop():
             except (smtplib.SMTPAuthenticationError, smtplib.SMTPRecipientsRefused) as e:
                 email_state["last_error"] = f"rejected: {e}"[:160]
                 log.error("email rejected: %s", e)
-                break
-            except Exception as e:
+                break  # retrying won't help
+            except Exception as e:  # noqa: BLE001  (no internet etc.)
                 email_state["last_error"] = str(e)[:160]
                 time.sleep(delay)
                 delay = min(delay * 2, 600)
@@ -1590,6 +1657,7 @@ def _report_state():
 
 
 def report_loop():
+    """Daily report at REPORT_TIME, plus requests from the `iothub report` command."""
     while True:
         time.sleep(20)
         if os.path.exists(REPORT_REQ):
@@ -1623,7 +1691,7 @@ def flush_loop():
             n = flush()
             if n:
                 log.info("Wrote %d readings to disk", n)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             log.error("flush failed: %s", e)
 
 
@@ -1636,7 +1704,11 @@ def cleanup_loop():
             db.commit()
 
 
-FIRST_DATA = {"up": None}
+# ---------------------------------------------------------------- interruptions
+# Every Pi power cut / reboot / crash goes in the outages table (written by startup_report);
+# ten minutes later, once nodes have resent what they stored, outage_loop counts the readings
+# that are still missing around it. Node restarts come from the uptime in their info messages.
+FIRST_DATA = {"up": None}     # uptime when the first node reading arrived after this start
 CURRENT_OUTAGE = None
 ANALYSE_AFTER_S = 600
 OUTAGE_LABEL = {"power": "Power cut", "reboot": "Reboot", "crash": "Hub service crash",
@@ -1654,6 +1726,7 @@ def fmt_secs(s):
 
 
 def note_node_boot(nid, info):
+    """Record a node restart (from a live info message's uptime)."""
     up = info.get("uptime_s")
     if not clock["ok"] or not clock["verified"] or not isinstance(up, (int, float)) or up < 0:
         return
@@ -1676,7 +1749,7 @@ def note_node_boot(nid, info):
         db.execute("INSERT INTO node_boots (ts, node, reason, boot) VALUES (?,?,?,?)",
                    (boot_at, nid, reason, info.get("boot")))
         db.commit()
-    if prev is not None:
+    if prev is not None:  # don't announce the first start we ever see
         why = NODE_REASON.get(reason, "reason not reported (firmware older than 1.4.1)")
         log_event(nid, "node_boot", "info" if reason == "software" else "warn",
                   f"{node_name(nid)} restarted: {why}" + (f" (at {fmt_time(boot_at)})" if time.time() - boot_at > 300 else ""))
@@ -1691,6 +1764,7 @@ def _node_interval(nid):
 
 
 def _gaps(nid, start, end=None, min_missing=1):
+    """Stretches with no temperature reading from a node: [(from, to, missing_readings)]."""
     iv = _node_interval(nid)
     thr = max(2.5 * iv, iv + 20)
     q = ("SELECT prev, ts FROM (SELECT ts, LAG(ts) OVER (ORDER BY ts) AS prev FROM readings "
@@ -1716,8 +1790,8 @@ def analyse_outage(oid):
     detail, lost, recovered = {"nodes": {}}, 0, 0
     if last is not None:
         try:
-            flush()
-        except Exception:
+            flush()  # include what nodes resent
+        except Exception:  # noqa: BLE001
             pass
         lo, hi = last - 1800, hub_at + ANALYSE_AFTER_S
         with db_lock:
@@ -1725,7 +1799,7 @@ def analyse_outage(oid):
                                             "AND ts <= ? AND node != ?", (lo, hi, PI_ID))]
         for nid in ids:
             gaps, iv = _gaps(nid, lo, hi)
-            gaps = [g for g in gaps if g[1] > last - iv and g[0] < hub_at + 600]
+            gaps = [g for g in gaps if g[1] > last - iv and g[0] < hub_at + 600]  # around this outage only
             miss = sum(g[2] for g in gaps)
             rec = backlog_since_start.get(nid, 0) if current else None
             detail["nodes"][nid] = {"missing": miss, "gap_s": round(sum(g[1] - g[0] - iv for g in gaps)),
@@ -1857,6 +1931,7 @@ def interruptions(days):
     return res
 
 
+# ---------------------------------------------------------------- web
 app = Flask(__name__, static_folder=None)
 app.config["JSON_SORT_KEYS"] = False
 
@@ -1884,7 +1959,7 @@ def _bad_request(e):
 @app.errorhandler(Exception)
 def _server_error(e):
     code = getattr(e, "code", 500)
-    if isinstance(code, int) and 400 <= code < 500:
+    if isinstance(code, int) and 400 <= code < 500:  # 404, 405 ... from Flask itself
         return jsonify(error=getattr(e, "description", str(e))), code
     log.exception("API error on %s", request.path)
     return jsonify(error="internal error - see the hub log (journalctl -u iothub)"), 500
@@ -1922,14 +1997,16 @@ def _session_key():
 app.secret_key = _session_key()
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict",
                   SESSION_COOKIE_NAME="iothub_session", PERMANENT_SESSION_LIFETIME=30 * 86400)
+# changing the password signs everyone out
 PW_TAG = hmac.new(app.secret_key, DASH_PASSWORD.encode(), "sha256").hexdigest()[:16] if DASH_PASSWORD else ""
-login_failures = collections.deque(maxlen=200)
+login_failures = collections.deque(maxlen=200)  # timestamps of wrong passwords
 
 
 @app.before_request
 def auth():
+    """Everyone can look (guest). Changing anything needs the admin password."""
     if not DASH_PASSWORD:
-        g.role = "admin"
+        g.role = "admin"  # no password configured: open hub (only sensible on a private network)
     else:
         g.role = "admin" if session.get("admin") == PW_TAG else "guest"
     if request.path.startswith("/google/"):
@@ -1953,8 +2030,8 @@ def api_login():
     pw = str((request.get_json(silent=True) or {}).get("password", ""))
     if not DASH_PASSWORD or not _same(pw, DASH_PASSWORD):
         login_failures.append(now)
-        time.sleep(1)
-        if DASH_PASSWORD and len(recent) + 1 in (3, 10):
+        time.sleep(1)  # slow down guessing
+        if DASH_PASSWORD and len(recent) + 1 in (3, 10):  # log a pattern, not every typo
             log_event(PI_ID, "login", "warn", f"Wrong admin password entered {len(recent) + 1} times in 10 min"
                       + (" - sign-in locked for 10 min" if len(recent) + 1 == 10 else ""))
         return jsonify(error="Wrong password" if DASH_PASSWORD else "No admin password is set on the hub"), 401
@@ -1985,6 +2062,7 @@ def _mask(addr):
 
 
 def _for_guest(info):
+    """Guests (anyone with the public link) don't see network addresses."""
     if g.role == "admin" or not isinstance(info, dict):
         return info
     return {k: v for k, v in info.items() if k not in GUEST_HIDDEN}
@@ -1992,7 +2070,10 @@ def _for_guest(info):
 
 @app.get("/")
 def index():
-    return send_from_directory(STATIC, "index.html")
+    # Always revalidate: without this Chrome may reuse an old copy of the page for hours after an update.
+    resp = send_from_directory(STATIC, "index.html", max_age=0)
+    resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return resp
 
 
 APP_FILES = {"manifest.webmanifest": "application/manifest+json", "sw.js": "text/javascript",
@@ -2002,6 +2083,7 @@ APP_FILES = {"manifest.webmanifest": "application/manifest+json", "sw.js": "text
 
 @app.get("/<name>")
 def app_file(name):
+    """Files that make the dashboard installable as an app (home-screen icon, offline start)."""
     if name not in APP_FILES:
         return jsonify(error="not found"), 404
     resp = send_from_directory(STATIC, name, mimetype=APP_FILES[name])
@@ -2061,6 +2143,7 @@ def _metric():
 
 
 def _range():
+    """Either ?start=&end= (epoch seconds, e.g. one calendar day) or ?hours=N back from now."""
     now = time.time()
     if "start" in request.args:
         start = arg_num("start", now - 86400, 0, now, float)
@@ -2075,14 +2158,14 @@ def _range():
 def api_history():
     start, end = _range()
     metric = _metric()
-    step = max(10, int((end - start) / 360))
+    step = max(10, int((end - start) / 360))  # ~360 points per line
     with db_lock:
         rows = db.execute(
             "SELECT node, CAST(ts / ? AS INTEGER) * ? AS b, SUM(value), COUNT(*) FROM readings "
             "WHERE ts >= ? AND ts < ? AND metric = ? GROUP BY node, b",
             (step, step, start, end, metric)).fetchall()
     acc = {(nid, b): [sv, c] for nid, b, sv, c in rows}
-    for ts, nid, v, _ in pending_between(start, end, metric):
+    for ts, nid, v, _ in pending_between(start, end, metric):  # not yet written to disk
         a = acc.setdefault((nid, int(ts // step) * step), [0.0, 0])
         a[0] += v
         a[1] += 1
@@ -2110,6 +2193,7 @@ def _csv_response(header, rows, filename):
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(header)
+    # stop spreadsheet apps from treating text that starts with = + - @ as a formula
     w.writerows([[("'" + c) if isinstance(c, str) and c and c[0] in "=+-@" else c for c in r] for r in rows])
     return Response(buf.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="{filename}"'})
@@ -2124,10 +2208,11 @@ def api_export():
                           (start, end)).fetchall()
     rows += [(r[0], r[1], r[3], r[2]) for r in pending_between(start, end)]
     rows.sort()
-    fmt = lambda t: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+    fmt = lambda t: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))  # noqa: E731
     if request.args.get("fill") != "1":
         out = [(fmt(t), nid, m, round(v, 2)) for t, nid, m, v in rows]
         return _csv_response(["time", "node", "metric", "value"], out, f"readings_{day_of(start)}.csv")
+    # fill=1: small gaps get straight-line estimates between the readings either side, marked "estimated"
     out, last = [], {}
     for t, nid, m, v in rows:
         p = last.get((nid, m))
@@ -2216,6 +2301,10 @@ def api_ack(key):
     return jsonify(ok=True, ack=a["ack"])
 
 
+# ---------------------------------------------------------------- Google Home (cloud-to-cloud)
+# Google Home reaches the hub over the public HTTPS link: account linking (OAuth 2.0 code flow,
+# approved with the admin password) and a fulfillment endpoint answering SYNC / QUERY.
+# Every node appears as one read-only sensor with temperature and humidity.
 GH_CLIENT_ID = cfg.get("GH_CLIENT_ID", "")
 GH_CLIENT_SECRET = cfg.get("GH_CLIENT_SECRET", "")
 GH_PROJECT_ID = cfg.get("GH_PROJECT_ID", "")
@@ -2294,7 +2383,7 @@ button{{width:100%;padding:10px;border:0;border-radius:8px;background:#0d7480;co
 
 
 def _gh_page(err=""):
-    e = lambda v: html_escape(str(v or ""), quote=True)
+    e = lambda v: html_escape(str(v or ""), quote=True)  # noqa: E731
     src = request.form if request.method == "POST" else request.args
     return GH_PAGE.format(site=e(SITE_NAME), err=f'<div class="err">{e(err)}</div>' if err else "",
                           client_id=e(src.get("client_id")), redirect_uri=e(src.get("redirect_uri")),
@@ -2357,6 +2446,9 @@ def _gh_led(n):
     return int(m.group(1)) if m else 40
 
 
+# ---------------------------------------------------------------- node names and places
+# A friendly name ("Balcony") and whether the node is indoors or outdoors, kept in nodes.env
+# (one line per node: node1=Balcony|outdoor). The node ID and its history stay the same.
 PROFILE_PATH = os.path.join(CONF_DIR, "nodes.env")
 PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 '&.-]{0,23}$")
 _prof = {"mtime": None, "map": {}}
@@ -2400,6 +2492,7 @@ def is_outdoor(nid):
 
 
 def node_name(nid):
+    """Display name: the friendly name if set, else node1 -> "Node 1"."""
     if nid == PI_ID:
         return "Hub"
     p = profiles().get(nid)
@@ -2414,6 +2507,7 @@ def _cap(s):
 
 
 def _gh_spoken(nid):
+    """How people say it: the friendly name, or node1 -> "node 1"."""
     p = profiles().get(nid)
     return p["name"] if p else _id_words(nid)
 
@@ -2425,6 +2519,7 @@ def _id_words(nid):
 
 
 def _gh_today(nid):
+    """Today's {metric: (min, max)} from the daily summary table."""
     with db_lock:
         rows = db.execute("SELECT metric, min, max FROM daily WHERE day = ? AND node = ?",
                           (day_of(time.time()), nid)).fetchall()
@@ -2455,13 +2550,13 @@ def _gh_devices():
                              "deviceInfo": {"manufacturer": "IoT_Pi32", "model": "Raspberry Pi 4", "swVersion": HUB_VERSION}})
             continue
         spoken = _gh_spoken(nid)
-        has_hum = hum is not None or info.get("sensor") in ("am2305b", "dht22")
+        has_hum = hum is not None or info.get("sensor") in ("am2305b", "dht22", "dht11")
         traits = ["action.devices.traits.TemperatureControl"]
         attrs = _gh_temp_attrs()
         if has_hum:
             traits.append("action.devices.traits.HumiditySetting")
             attrs["queryOnlyHumiditySetting"] = True
-        dinfo = {"manufacturer": "IoT_Pi32", "model": f"ESP32-S3 node ({str(info.get('sensor') or 'sensor').upper()})",
+        dinfo = {"manufacturer": "IoT_Pi32", "model": f"{'ESP8266' if info.get('chip') == 'esp8266' else 'ESP32-S3'} node ({str(info.get('sensor') or 'sensor').upper()})",
                  "swVersion": str(info.get("fw", ""))}
         nick = {nid, _id_words(nid), f"{spoken} sensor", f"{spoken} temperature"}
         if is_outdoor(nid):
@@ -2502,6 +2597,7 @@ def _gh_devices():
 
 
 def _gh_node(nid):
+    """(node dict copy, reachable, sensor_ok) for a node id."""
     now = time.time()
     with state_lock:
         n = nodes.get(nid)
@@ -2669,6 +2765,7 @@ def _gh_b64(raw):
 
 
 def _gh_sa_token():
+    """OAuth token for the Home Graph API from the service account key (RS256 JWT)."""
     now = time.time()
     if gh_sa["token"] and gh_sa["exp"] > now + 120:
         return gh_sa["token"]
@@ -2725,7 +2822,7 @@ def gh_tick():
         gh_sa["error"] = f"Home Graph HTTP {e.code}"
         if e.code == 401:
             gh_sa["token"] = None
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         gh_sa["error"] = f"{type(e).__name__}: {e}"[:160]
 
 
@@ -2735,6 +2832,10 @@ def gh_loop():
         gh_tick()
 
 
+# ---------------------------------------------------------------- day summary (spoken)
+# One plain-language summary of a day: critical problems first, then temperature and humidity
+# (highs, lows, when, fastest rise), the hub, outages and restarts, warnings, current state.
+# Read on the dashboard, sent to the phone, emailed, or spoken on a Google speaker.
 SPEAKER_NAME = cfg.get("SPEAKER_NAME", "") if cfg.get("SPEAKER_ENABLED", "no").lower() in ("1", "yes", "true") else ""
 SUMMARY_TIME_DEFAULT = "21:00"
 SPEAK_LANG = cfg.get("SPEAK_LANG", "en")
@@ -2767,6 +2868,7 @@ def _say_dur(sec):
 
 
 def _human_time(ts, short=False):
+    """3:34 PM -> "around 3:30 in the afternoon" (short: "at 3:30 PM")."""
     lt = time.localtime(ts)
     m = int(round(lt.tm_min / 15.0) * 15)
     h = lt.tm_hour + (1 if m == 60 else 0)
@@ -2792,6 +2894,7 @@ def _say_num(v, metric):
 
 
 def _series_stats(rows, metric):
+    """rows: [(ts, value)] sorted. High/low with times, average, fastest 1-hour rise and fall."""
     if not rows:
         return None
     hi = max(rows, key=lambda r: r[1])
@@ -2821,6 +2924,7 @@ def _series_stats(rows, metric):
 
 
 def _event_pairs(evs, start, end):
+    """Problems that started in the period, with how long they lasted (or 'ongoing')."""
     out = []
     for i, (ts, nid, kind, level, msg) in enumerate(evs):
         if level not in ("crit", "warn") or not (start <= ts < end):
@@ -2879,6 +2983,7 @@ def _buckets(rows, size=300):
 
 
 def _baseline(nid, day):
+    """Typical daily high/low over the previous 7 days: {metric: (mean_hi, sd_hi, mean_lo, sd_lo)}."""
     start = day_bounds(day)[0]
     days = [day_of(start - 86400 * k) for k in range(1, 8)]
     with db_lock:
@@ -2897,6 +3002,7 @@ def _baseline(nid, day):
 
 
 def _find_anomalies(nid, series, base, is_today):
+    """Unusual highs/lows vs the past week, sudden jumps, and a sensor that looks stuck."""
     found = []
     who = node_name(nid)
     for metric in ("temp", "hum"):
@@ -2922,7 +3028,7 @@ def _find_anomalies(nid, series, base, is_today):
             if t2 - t1 <= 660 and abs(v2 - v1) >= cfg_["spike"] and (jump is None or abs(v2 - v1) > abs(jump[1])):
                 jump = (t2, v2 - v1)
         if jump and is_outdoor(nid) and (metric == "hum" or 7 <= time.localtime(jump[0]).tm_hour < 19):
-            jump = None
+            jump = None  # outdoors, sun, shade and rain move readings fast: that's weather, not a fault
         if jump:
             found.append({"node": nid, "ts": jump[0], "level": "anomaly", "metric": metric,
                           "text": f"{who}'s {what} {'jumped' if jump[1] > 0 else 'dropped'} suddenly by "
@@ -3096,7 +3202,7 @@ def build_summary(day=None):
                     insights.append({"node": e["id"], "ts": a_, "kind": "sun",
                                      "text": f"The sun was on {nm.lower() if nm.startswith('The ') else nm} sensor from about "
                                              f"{_clock(a_)} to {_clock(b_)}, so it read up to {m_:.0f}° above the air temperature."})
-                    for a in list(attention):
+                    for a in list(attention):  # a sunny afternoon isn't an anomaly on an outdoor sensor
                         if a.get("level") == "anomaly" and a.get("node") == e["id"] and a.get("metric") == "temp" \
                                 and any(x - 3600 <= a["ts"] <= y + 3600 for x, y, _m in vs["sun"]):
                             attention.remove(a)
@@ -3182,7 +3288,7 @@ def build_summary(day=None):
     elif rain_starts and not any(i["kind"] == "rain" for i in insights):
         r0 = next(r for r in revs if (r["ts"], r["desc"]) == rain_starts[0])
         brief.append(f"There was {r0['desc']} {_human_time(r0['ts'])}" + (", which you confirmed." if r0["verdict"] == "confirmed" else "."))
-    _nm = lambda e: _subj(e["id"]) if e.get("outdoor") else e["name"]
+    _nm = lambda e: _subj(e["id"]) if e.get("outdoor") else e["name"]  # noqa: E731
     shown = [e for e in node_stats if e.get("temp")]
     shown = shown if len(shown) <= 4 else sorted(shown, key=lambda e: -e["temp"]["hi"])[:4]
     if len(shown) == 1:
@@ -3331,6 +3437,7 @@ def build_summary(day=None):
 
 
 def _piper_wav(text, path):
+    """Neural British voice on the Pi itself (Piper)."""
     from piper import PiperVoice
     model = os.path.join(PIPER_DIR, PIPER_VOICE + ".onnx")
     if _piper.get("model") != model:
@@ -3359,7 +3466,7 @@ def _tts_file(text):
             _piper_wav(text, os.path.join(TTS_DIR, token + ".wav"))
             speak_state["engine"] = f"piper {PIPER_VOICE}"
             return token + ".wav"
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             log.warning("piper voice failed (%s), using Google's voice instead", e)
     from gtts import gTTS
     gTTS(text, lang=SPEAK_LANG, tld=SPEAK_TLD).save(os.path.join(TTS_DIR, token + ".mp3"))
@@ -3372,7 +3479,7 @@ def _find_speaker(name, timeout=10):
     casts, browser = pychromecast.get_listed_chromecasts(friendly_names=[name], discovery_timeout=timeout)
     try:
         browser.stop_discovery()
-    except Exception:
+    except Exception:  # noqa: BLE001
         pass
     return casts[0] if casts else None
 
@@ -3382,12 +3489,13 @@ def list_speakers(timeout=8):
     casts, browser = pychromecast.get_chromecasts(timeout=timeout)
     try:
         browser.stop_discovery()
-    except Exception:
+    except Exception:  # noqa: BLE001
         pass
     return sorted({c.cast_info.friendly_name for c in casts}) if casts else []
 
 
 def speak(text, speaker=None):
+    """Say text on a Google speaker or display (Cast): text-to-speech file served by the hub."""
     speaker = speaker or SPEAKER_NAME
     if not speaker:
         raise RuntimeError("no speaker chosen (run setup-speaker.sh)")
@@ -3411,6 +3519,7 @@ def speak(text, speaker=None):
 
 
 def queue_speak(text, push_title=None):
+    """Speak in the background (Google waits for nobody) and optionally push the text to the phone."""
     if push_title and setting("summary_push"):
         notify(push_title, text, "info", "summary", push={"tag": "summary", "url": "/#overview"})
     if SPEAKER_NAME:
@@ -3426,12 +3535,13 @@ def speak_loop():
         text = speak_q.get()
         try:
             speak(text)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             speak_state["last_error"] = f"{type(e).__name__}: {e}"[:160]
             log.warning("speaking failed: %s", e)
 
 
 def summary_loop():
+    """Daily spoken summary at SUMMARY_TIME (and pushed to the phone)."""
     state_path = os.path.join(DATA_DIR, "summary_state.json")
     req_path = os.path.join(DATA_DIR, "speak.request")
     while True:
@@ -3551,6 +3661,10 @@ def api_settings_save():
     return jsonify(ok=True, settings=all_settings())
 
 
+# ---------------------------------------------------------------- web push (notifications in the app)
+# Standard Web Push (RFC 8030/8291/8292): the installed dashboard app gets notifications straight from the
+# hub, with buttons (answer a rain question without opening anything). Needs python3-cryptography and an
+# https address (Tailscale Funnel); the browser's push service delivers it.
 try:
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -3603,7 +3717,7 @@ def _vapid_header(endpoint):
     if cached and cached[1] > time.time() + 3600:
         return cached[0]
     exp = int(time.time()) + 12 * 3600
-    seg = lambda o: _b64u(json.dumps(o, separators=(",", ":")).encode())
+    seg = lambda o: _b64u(json.dumps(o, separators=(",", ":")).encode())  # noqa: E731
     signing = f"{seg({'typ': 'JWT', 'alg': 'ES256'})}.{seg({'aud': aud, 'exp': exp, 'sub': 'https://github.com/Gautham-Dev007/IoT_Pi32'})}"
     r, s = decode_dss_signature(key.sign(signing.encode(), ec.ECDSA(hashes.SHA256())))
     jwt = f"{signing}.{_b64u(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}"
@@ -3617,6 +3731,7 @@ def _hkdf(salt, ikm, info, n):
 
 
 def push_encrypt(payload, p256dh, auth):
+    """aes128gcm content encoding (RFC 8291), one record."""
     ua_pub = _b64u_d(p256dh)
     secret = _b64u_d(auth)
     eph = ec.generate_private_key(ec.SECP256R1())
@@ -3631,6 +3746,7 @@ def push_encrypt(payload, p256dh, auth):
 
 
 def push_send(sub, msg, urgency="normal", ttl=86400):
+    """True if delivered, False if the device unsubscribed (removed), raises on other errors."""
     endpoint, p256dh, auth = sub
     data = push_encrypt(json.dumps(msg, separators=(",", ":")).encode(), p256dh, auth)
     req = urllib.request.Request(endpoint, data=data, method="POST", headers={
@@ -3670,6 +3786,7 @@ def _quiet_now():
 
 
 def webpush(title, body, level="info", category="", cat=None, tag=None, url="/", actions=None, answer=None):
+    """Queue a notification for every subscribed device that wants this kind."""
     if not WEBPUSH_OK:
         return
     msg = {"title": title, "body": body, "level": level, "cat": _push_cat(level, category, cat), "tag": tag,
@@ -3708,7 +3825,7 @@ def push_loop():
                             db.commit()
                         push_state.update(last_ok=time.time(), sent=push_state["sent"] + 1)
                     break
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     push_state["last_error"] = str(e)[:160]
                     if attempt == 2:
                         with db_lock:
@@ -3758,7 +3875,7 @@ def api_push_subscribe():
     if not sub:
         return jsonify(error="bad subscription"), 400
     old = None
-    if body.get("replaces"):
+    if body.get("replaces"):  # the browser renewed its subscription: keep this device's choices
         with db_lock:
             old = db.execute("SELECT prefs, label FROM push_subs WHERE endpoint = ?", (str(body["replaces"]),)).fetchone()
             db.execute("DELETE FROM push_subs WHERE endpoint = ?", (str(body["replaces"]),))
@@ -3799,6 +3916,9 @@ def api_push_test():
     return jsonify(ok=True)
 
 
+# ---------------------------------------------------------------- weather + insights
+# Outdoor weather from Open-Meteo (free, no account) for the hub's location, stored hourly so
+# indoor readings can be compared with it: rain arriving, warmer or cooler than outside, comfort.
 WX_LAT = cfg.get("WEATHER_LAT", "")
 WX_LON = cfg.get("WEATHER_LON", "")
 WX_PLACE = cfg.get("WEATHER_PLACE", "")
@@ -3870,11 +3990,11 @@ def weather_loop():
         if WX_ENABLED:
             try:
                 _wx_store(_wx_fetch())
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 wx_state["error"] = f"{type(e).__name__}: {e}"[:160]
             try:
                 check_insights()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 log.warning("insight check failed: %s", e)
         time.sleep(WX_EVERY_S)
 
@@ -3888,6 +4008,7 @@ def dew_point(t, rh):
 
 
 def feels_like(t, rh):
+    """Heat index (Rothfusz) above ~26 °C, otherwise the air temperature."""
     if t is None or rh is None:
         return None
     if t < 26.7 or rh < 40:
@@ -3924,19 +4045,30 @@ def _recent(nid, metric, seconds):
     return sorted(rows)
 
 
-RAIN_RISE, RAIN_PEAK = 10.0, 85.0
+# ---------------------------------------------------------------- rain: detect, predict, ask, learn
+# An outdoor node is a little weather station. From the shape of its graph (how fast humidity climbs,
+# temperature drops, how close the air is to saturation) and the online weather (city temperature and
+# humidity, rain chance, pressure, cloud) the hub predicts rain for the next two hours. It asks you
+# whether it really rained when it's unsure, and retrains itself every few hours from your answers
+# and from what actually happened.
+RAIN_RISE, RAIN_PEAK = 10.0, 85.0  # "it's raining" signature until your answers tune it
 RAIN_MODEL_PATH = os.path.join(DATA_DIR, "rain_model.json")
 RAIN_ASK_PER_DAY = 3
 RAIN_FEATURES = ["hum", "rise1h", "rise3h", "tchange1h", "spread", "hum_vs_city", "temp_vs_city",
                  "fc_prob", "fc_rain", "pressure3h", "cloud", "daytime", "hour_sin", "hour_cos", "wet_now"]
 RAIN_PRIOR = [2.0, 2.5, 1.0, -1.5, -2.0, 0.5, -0.3, 3.0, 1.0, -0.8, 1.0, 0.0, 0.0, 0.0, 2.5]
 RAIN_PRIOR_B = -5.0
-RAIN_REF = [0.65, 0, 0, 0, 1.0, 0, 0, 0.1, 0, 0, 0.4, 0.5, 0, 0, 0]
-RAIN_LIKE = [0.9, 0.5, 0.4, -0.5, 0.15, 0.2, -0.2, 0.7, 1.0, -0.5, 0.9, 0.5, 0, 0, 0]
+RAIN_REF = [0.65, 0, 0, 0, 1.0, 0, 0, 0.1, 0, 0, 0.4, 0.5, 0, 0, 0]  # a typical dry moment: what pushes the odds up
+RAIN_LIKE = [0.9, 0.5, 0.4, -0.5, 0.15, 0.2, -0.2, 0.7, 1.0, -0.5, 0.9, 0.5, 0, 0, 0]  # a typical moment before rain
 with db_lock:
     db.execute("CREATE TABLE IF NOT EXISTS rain_checks (id INTEGER PRIMARY KEY, ts REAL, node TEXT, forecast INTEGER, "
                "fc_desc TEXT, sensor INTEGER, rise REAL, peak REAL, pred REAL, asked REAL, answer TEXT, answered REAL)")
     db.execute("CREATE TABLE IF NOT EXISTS rain_preds (ts REAL, node TEXT, p REAL, fc REAL)")
+    for col in ("amount TEXT", "started REAL", "ended REAL", "note TEXT", "source TEXT"):   # 2.21: richer answers
+        try:
+            db.execute(f"ALTER TABLE rain_checks ADD COLUMN {col}")
+        except sqlite3.OperationalError:
+            pass   # already there
     db.commit()
 rain_state = {"asked": [], "outlook": None, "outlook_at": 0, "error": None}
 _rain_m = {"w": None}
@@ -3959,6 +4091,7 @@ def _where(nid):
 
 
 def _subj(nid):
+    """Start of a sentence: "The balcony" or "Node 1"."""
     w = _where(nid)
     return "The " + w.split("the ", 1)[1] if " the " in f" {w}" and not w.startswith("at ") else node_name(nid)
 
@@ -3968,6 +4101,7 @@ def _clock(ts):
 
 
 def _ctx(nid, t0, t1):
+    """5-minute averages of an outdoor node, plus the hourly weather, for t0..t1."""
     with db_lock:
         rows = db.execute("SELECT CAST(ts / 300 AS INTEGER), metric, AVG(value) FROM readings "
                           "WHERE node = ? AND ts >= ? AND ts < ? GROUP BY 1, 2", (nid, t0, t1)).fetchall()
@@ -3985,6 +4119,7 @@ def _ctx(nid, t0, t1):
 
 
 def _wx_at(c, t):
+    """The weather hour containing t (hours start at local :00, which isn't a multiple of 3600 everywhere)."""
     ts = c.get("wxts")
     if ts is None:
         ts = c["wxts"] = sorted(c["wx"])
@@ -4001,6 +4136,7 @@ def _val(d, k, near=2):
 
 
 def _rain_x(ctx, t):
+    """Feature vector at time t, and the raw numbers behind it (for explanations)."""
     k = int(t // 300)
     hd, td = ctx["hum"], ctx["tmp"]
     h, tc = _val(hd, k), _val(td, k)
@@ -4025,7 +4161,7 @@ def _rain_x(ctx, t):
     lt = time.localtime(t)
     sig = ctx.get("sig") or {"rise": RAIN_RISE, "peak": RAIN_PEAK}
     wet = 0.0
-    for j in range(k - 18, k + 1):
+    for j in range(k - 18, k + 1):  # did the "it's raining" signature show in the last 90 minutes?
         if j in hd and hd[j] >= sig["peak"]:
             pj = [hd[i] for i in range(j - 12, j) if i in hd]
             if pj and hd[j] - min(pj) >= sig["rise"] or hd[j] >= sig["peak"] + 6:
@@ -4065,6 +4201,7 @@ def rain_prob(x):
 
 
 def rain_signature():
+    """Humidity jump that means "it's raining", tuned from your answers."""
     with db_lock:
         rows = db.execute("SELECT rise, peak, answer FROM rain_checks WHERE answer IN ('yes', 'no') "
                           "AND rise IS NOT NULL").fetchall()
@@ -4116,6 +4253,7 @@ def _forecast_rain(wx, t0, t1):
 
 
 def rain_events(t0, t1, ctxs=None):
+    """Every rain episode in t0..t1: what the weather service said, what the outdoor sensor saw, what you said."""
     outs = outdoor_nodes()
     ctxs = ctxs if ctxs is not None else [_ctx(n, t0 - 4 * 3600, t1) for n in outs]
     wx = ctxs[0]["wx"] if ctxs else ({r[0]: r for r in weather_rows(t0 - 4 * 3600, t1 + 4 * 3600)} if WX_ENABLED else {})
@@ -4131,15 +4269,19 @@ def rain_events(t0, t1, ctxs=None):
                 out.append({"ts": e["ts"], "end": e["last"], "desc": "rain", "forecast": False, "sensor": e,
                             "node": c["node"], "answer": None, "id": None})
     with db_lock:
-        checks = db.execute("SELECT id, ts, answer, node, forecast, sensor, fc_desc FROM rain_checks "
-                            "WHERE ts >= ? AND ts < ?", (t0 - 7200, t1 + 7200)).fetchall()
+        checks = db.execute("SELECT id, ts, answer, node, forecast, sensor, fc_desc, started, ended, amount FROM rain_checks "
+                            "WHERE COALESCE(started, ts) >= ? AND COALESCE(started, ts) < ?", (t0 - 7200, t1 + 7200)).fetchall()
     for c in checks:
-        m = next((o for o in out if abs(o["ts"] - c[1]) <= 7200 and o["id"] is None), None)
+        at = c[7] or c[1]
+        m = next((o for o in out if abs(o["ts"] - at) <= 7200 and o["id"] is None), None)
         if m:
-            m.update(id=c[0], answer=c[2])
-        elif t0 <= c[1] < t1:
-            out.append({"ts": c[1], "desc": c[6] or "rain", "forecast": bool(c[4]), "sensor": None if not c[5] else {},
-                        "node": c[3], "answer": c[2], "id": c[0], "pred_only": not c[4] and not c[5]})
+            m.update(id=c[0], answer=c[2], amount=c[9])
+            if c[7] and c[2] == "yes":   # you said when it rained: that beats our guess
+                m.update(ts=c[7], end=c[8] or max(m.get("end") or 0, c[7] + 1800), timed=True)
+        elif t0 <= at < t1:  # a prediction-only check, a rain report from you, or the weather data changed since
+            out.append({"ts": at, "end": c[8], "desc": c[6] or "rain", "forecast": bool(c[4]), "sensor": None if not c[5] else {},
+                        "node": c[3], "answer": c[2], "id": c[0], "pred_only": not c[4] and not c[5],
+                        "amount": c[9], "timed": bool(c[7])})
     for o in out:
         o["verdict"] = ("confirmed" if o["answer"] == "yes" else "dry" if o["answer"] == "no" else
                         "likely" if (o["forecast"] and o["sensor"] is not None) or o["answer"] == "agreed" else
@@ -4148,7 +4290,13 @@ def rain_events(t0, t1, ctxs=None):
 
 
 def _labels(events):
-    pos = [(e["ts"], 3.0 if e["verdict"] == "confirmed" else 1.0, max(e.get("end") or 0, e["ts"] + 1800))
+    """(times rain started, weight) and (times you said it stayed dry, weight)."""
+    def weight(e):   # your answers count 3x; more when you said when and how much
+        if e["verdict"] != "confirmed":
+            return 1.0
+        w = 3.0 + (1.0 if e.get("timed") else 0.0)
+        return w + {"heavy": 1.0, "moderate": 0.5, "drizzle": -1.0}.get(e.get("amount"), 0.0)
+    pos = [(e["ts"], weight(e), max(e.get("end") or 0, e["ts"] + 1800))
            for e in events if e["verdict"] in ("confirmed", "likely")]
     dry = [(e["ts"], 3.0) for e in events if e["verdict"] == "dry"]
     unsure = [e["ts"] for e in events if e["verdict"] in ("maybe", "forecast")]
@@ -4156,6 +4304,7 @@ def _labels(events):
 
 
 def _label_at(t, pos, dry, unsure, c):
+    """1 if rain starts within the next 2 h or it's raining, 0 if clearly dry, None if we can't tell."""
     for ts, w, end in pos:
         if ts - 7200 <= t <= end:
             return 1, w
@@ -4170,6 +4319,7 @@ def _label_at(t, pos, dry, unsure, c):
 
 
 def _solve(A, v):
+    """Gaussian elimination with partial pivoting (small systems)."""
     n = len(v)
     M = [row[:] + [v[i]] for i, row in enumerate(A)]
     for c in range(n):
@@ -4189,6 +4339,9 @@ def _solve(A, v):
 
 
 def _fit_logistic(X, Y, W, npos, nneg):
+    """Weighted logistic regression by Newton's method, pulled towards the built-in guess when there are
+    few rain examples. Rain and dry moments are balanced while fitting, then the intercept is moved back
+    so the percentages match how often rain really follows (calibrated, not just ranked)."""
     w_, b_ = list(RAIN_PRIOR), RAIN_PRIOR_B
     if npos < 1 or nneg < 5:
         return w_, b_
@@ -4222,11 +4375,12 @@ def _fit_logistic(X, Y, W, npos, nneg):
         if max(abs(s_) for s_ in step) < 1e-4:
             break
     w_, b_ = theta[:-1], theta[-1]
-    b_ += math.log(npos / nneg)
+    b_ += math.log(npos / nneg)  # undo the balancing: back to real odds
     return w_, b_
 
 
 def rain_train(days=60):
+    """Logistic regression, pulled towards the built-in guess when there's little data."""
     outs = outdoor_nodes()
     if not outs:
         return None
@@ -4258,6 +4412,7 @@ def rain_train(days=60):
 
 
 def rain_score(days=30):
+    """How the predictions did against what happened, next to the plain forecast."""
     now = time.time()
     with db_lock:
         preds = db.execute("SELECT ts, p, fc FROM rain_preds WHERE ts >= ? AND ts < ? ORDER BY ts",
@@ -4295,6 +4450,7 @@ def rain_score(days=30):
     return {"hours": calls["me"][1], "right": calls["me"][0], "fc_right": calls["fc"][0],
             "rains": rain_hits["n"], "caught": rain_hits["me"], "fc_caught": rain_hits["fc"],
             "false_alarms": rain_hits["me_false"], "fc_false_alarms": rain_hits["fc_false"],
+            # how much closer the percentages were than the forecast's (Brier skill); 0 = same, 100 = perfect
             "skill": round(100 * (1 - brier[0] / brier[1])) if brier[1] > 0 else None}
 
 
@@ -4329,6 +4485,7 @@ AGAINST = {
 
 
 def rain_outlook(force=False):
+    """Chance of rain in the next two hours at the outdoor node, with the reasons."""
     now = time.time()
     if not force and rain_state["outlook"] is not None and now - rain_state["outlook_at"] < 300:
         return rain_state["outlook"]
@@ -4391,6 +4548,7 @@ def _rain_thanks(answer):
 
 
 def rain_check_tick():
+    """Add new rain episodes to the question list; ask on the phone when it's unclear."""
     outs = outdoor_nodes()
     if not outs:
         return
@@ -4403,7 +4561,7 @@ def rain_check_tick():
                            (t0, t1 - 7200)).fetchall()
         answered = db.execute("SELECT COUNT(*) FROM rain_checks WHERE answer IN ('yes', 'no')").fetchone()[0]
     all_evs = rain_events(t0 - 3 * 3600, now)
-    for ts, nid, p in preds:
+    for ts, nid, p in preds:  # predicted rain, but nothing happened that we could see
         if not any(abs(e["ts"] - ts) <= 3 * 3600 for e in all_evs) and \
                 not any(abs(e["ts"] - ts) <= 3 * 3600 for e in evs):
             evs.append({"ts": ts + 3600, "desc": "rain", "forecast": False, "sensor": None, "node": nid,
@@ -4417,7 +4575,7 @@ def rain_check_tick():
         rise = max((hd[k] - min([hd[j] for j in range(k - 12, k) if j in hd] or [hd[k]]) for k in win), default=None)
         peak = max((hd[k] for k in win), default=None)
         if rise is None:
-            continue
+            continue  # the node wasn't reporting: nothing to learn from
         x, _raw = _rain_x(c, e["ts"] - 3600)
         pred = e.get("pred") or (rain_prob(x) if x else None)
         sensor = e["sensor"] is not None
@@ -4452,6 +4610,7 @@ def rain_check_tick():
 
 
 def rain_loop():
+    """Every 15 min: log a prediction, look for rain to ask about; retrain every 6 hours."""
     last_train = 0
     time.sleep(60)
     while True:
@@ -4469,13 +4628,14 @@ def rain_loop():
                     rain_train()
                     last_train = time.time()
             rain_state["error"] = None
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             rain_state["error"] = f"{type(e).__name__}: {e}"[:200]
             log.warning("rain check failed: %s", e)
         time.sleep(900)
 
 
 def _vs_forecast(rows, wx):
+    """Outdoor sensor vs the weather service: hours in direct sun, and the usual difference otherwise."""
     if len(rows) < 30 or not wx:
         return None
     diffs = []
@@ -4499,6 +4659,11 @@ def _vs_forecast(rows, wx):
     return {"sun": spans, "vs_forecast": round(sum(rest) / len(rest), 1) if len(rest) >= 3 else None}
 
 
+# ---------------------------------------------------------------- temperature outlook, dew, SD card
+# Outdoor nodes: the online forecast corrected by how this spot differs from it, learned per hour of day and
+# for sunny vs cloudy hours (a balcony that gets the afternoon sun runs hot then). Indoor nodes: how the
+# room's daily high and low have followed the outdoor ones lately. Every evening's call for tomorrow is
+# saved and scored against what really happened.
 with db_lock:
     db.execute("CREATE TABLE IF NOT EXISTS temp_preds (day TEXT, node TEXT, kind TEXT, pred REAL, base REAL, made REAL, "
                "PRIMARY KEY (day, node, kind))")
@@ -4531,6 +4696,7 @@ def _sunny(r):
 
 
 def _wfit(pts, ridge=0.5):
+    """Weighted least squares y = a + b*x with b pulled towards 0. pts: (x, y, w). Returns (a, b, sd)."""
     sw = sum(w for _x, _y, w in pts)
     if sw <= 0:
         return None
@@ -4545,6 +4711,9 @@ def _wfit(pts, ridge=0.5):
 
 
 def _offsets(nid, days=21):
+    """How this spot differs from the online forecast, learned per hour of day: temperature as a straight line
+    in how clear the sky is (sun on the sensor), humidity as an average. Recent days count more
+    (half-life 6 days); neighbouring hours help when data is thin. Also the typical error, for a range."""
     now = time.time()
     wx = weather_rows(now - days * 86400, now)
     qt, qh = _q15(nid, "temp", now - days * 86400 - 3600, now), _q15(nid, "hum", now - days * 86400 - 3600, now)
@@ -4557,6 +4726,7 @@ def _offsets(nid, days=21):
         v = _near(qt, r[0])
         if v is not None and r[1] is not None:
             n += 1
+            # night hours borrow from their neighbours; daytime keeps its own (the sun peak is sharp)
             for dh, f in (((0, 1.0),) if 8 <= hr < 18 else ((0, 1.0), (-1, 0.35), (1, 0.35))):
                 if dh and 8 <= (hr + dh) % 24 < 18:
                     continue
@@ -4590,6 +4760,7 @@ def _outdoor_outlook(nid, now):
     if not off:
         return None
     fut = weather_rows(now - 3 * 3600, now + 36 * 3600)
+    # nowcast: how far the spot is from the corrected forecast right now; that error fades over ~3 hours
     q = _q15(nid, "temp", now - 1800, now + 60)
     err = 0.0
     past = [r for r in fut if r[0] <= now and r[1] is not None]
@@ -4610,7 +4781,7 @@ def _outdoor_outlook(nid, now):
         pred = r[1] + o + err * fade
         hf = off["h"].get(hr)
         ho = hf[0] if hf else 0.0
-        band = 1.28 * math.sqrt(sd ** 2 * (1 - fade ** 2) + 0.15 ** 2)
+        band = 1.28 * math.sqrt(sd ** 2 * (1 - fade ** 2) + 0.15 ** 2)  # ~80% of the time within this
         series.append({"ts": r[0], "pred": round(pred, 1), "fc": r[1], "lo80": round(pred - band, 1), "hi80": round(pred + band, 1),
                        "hum": round(min(100.0, max(0.0, (r[2] or 0) + ho)), 0) if r[2] is not None else None,
                        "dew": r[3], "sun": 8 <= hr < 17 and o >= 3})
@@ -4629,7 +4800,7 @@ def _outdoor_outlook(nid, now):
         lo = min(night, key=lambda p: p["pred"])
         out["tonight"] = {"lo": lo["pred"], "lo_t": lo["ts"], "fc_lo": min(p["fc"] for p in night),
                           "range": [lo["lo80"], lo["hi80"]]}
-        dew = next((p for p in night if (p["hum"] or 0) >= 94), None)
+        dew = next((p for p in night if (p["hum"] or 0) >= 94), None)  # the spot's own air within ~1° of its dew point
         if dew:
             out["dew"] = {"ts": dew["ts"], "hum": dew["hum"]}
     if daytime:
@@ -4702,6 +4873,7 @@ def _fit_free(xs, ys):
 
 
 def temp_score(days=30):
+    """Mean error of the evening calls for the next day, next to the forecast (outdoor) or 'same as today' (indoor)."""
     since = day_of(time.time() - days * 86400)
     with db_lock:
         rows = db.execute("SELECT p.node, p.kind, p.pred, p.base, d.min, d.max FROM temp_preds p JOIN daily d "
@@ -4742,6 +4914,7 @@ def outlook(force=False):
 
 
 def predict_loop():
+    """Every 30 min: refresh the outlook. Once each evening: save tomorrow's call. Once a day: disk size."""
     time.sleep(90)
     while True:
         try:
@@ -4765,7 +4938,7 @@ def predict_loop():
                     db.execute("INSERT OR REPLACE INTO disk_hist VALUES (?,?,?)",
                                (day_of(now), pi["disk_used_gb"], pi["disk_total_gb"]))
                     db.commit()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             log.warning("prediction refresh failed: %s", e)
         time.sleep(1800)
 
@@ -4776,6 +4949,8 @@ def api_outlook():
 
 
 def live_insights():
+    """Things worth knowing right now. Outdoor nodes: rain now or soon, drying weather, sun on the sensor.
+    Indoor nodes: open a window, damp air, feels hot."""
     out = []
     now = time.time()
     cur = wx_state.get("current") or {}
@@ -4876,6 +5051,7 @@ def live_insights():
 
 
 def check_insights():
+    """Push the useful ones to the phone, at most once every 6 hours each (3 h for rain happening now)."""
     now = time.time()
     for ins in live_insights():
         kind = ins["key"].split(":")[0]
@@ -4896,13 +5072,15 @@ def check_insights():
 def api_rain():
     now = time.time()
     with db_lock:
-        rows = db.execute("SELECT id, ts, node, forecast, fc_desc, sensor, rise, peak, pred, answer FROM rain_checks "
-                          "WHERE ts >= ? ORDER BY ts DESC", (now - 14 * 86400,)).fetchall()
+        rows = db.execute("SELECT id, ts, node, forecast, fc_desc, sensor, rise, peak, pred, answer, amount, started, ended, note, source "
+                          "FROM rain_checks WHERE ts >= ? ORDER BY ts DESC", (now - 14 * 86400,)).fetchall()
     open_q, recent = [], []
     for r in rows:
-        q, why = _rain_question(r)
+        q, why = _rain_question(r[:10])
         item = {"id": r[0], "ts": r[1], "node": r[2], "question": q, "why": why, "answer": r[9],
-                "forecast": bool(r[3]), "sensor": bool(r[5]), "pred": r[8]}
+                "forecast": bool(r[3]), "sensor": bool(r[5]), "pred": r[8], "amount": r[10], "started": r[11], "ended": r[12],
+                "note": r[13], "source": r[14] or "question",
+                "summary": rain_summary({"answer": r[9], "amount": r[10], "started": r[11], "ended": r[12]}) if r[9] in ("yes", "no") else None}
         if r[9] is None and now - r[1] < 2 * 86400:
             open_q.append(item)
         elif r[9]:
@@ -4915,19 +5093,209 @@ def api_rain():
                     "score": rain_score(), "error": rain_state["error"]})
 
 
+RAIN_AMOUNTS = ("drizzle", "light", "moderate", "heavy")
+_AMOUNT_WORDS = [("drizzle", r"drizzl|spit|sprinkl|mist"), ("heavy", r"heavy|pour|downpour|bucket|storm|thunder|lots|a lot|hard"),
+                 ("moderate", r"moderate|steady|proper|normal rain"), ("light", r"light|little|bit of|slight|few drops")]
+
+
+def _parse_clock(txt, now):
+    """'3pm', '3:30 pm', '15:30', '15h' -> today's epoch at that time (yesterday if it would be in the future)."""
+    m = re.fullmatch(r"(\d{1,2})(?:[:.h](\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?|(\d{1,2})h", txt.strip())
+    if not m:
+        return None
+    h = int(m.group(1) or m.group(4)); mi = int(m.group(2) or 0); ap = (m.group(3) or "").replace(".", "")
+    if ap == "pm" and h < 12:
+        h += 12
+    if ap == "am" and h == 12:
+        h = 0
+    if h > 23 or mi > 59:
+        return None
+    lt = time.localtime(now)
+    base = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, h, mi, 0, 0, 0, -1))
+    cands = [base, base - 86400]
+    if not ap and 1 <= h < 12:   # "at 3" could be 03:00 or 15:00: take the most recent one that has happened
+        cands += [base + 12 * 3600, base - 12 * 3600]
+    past = [c for c in cands if c <= now + 600]
+    return max(past) if past else None
+
+
+def parse_rain_text(text, now=None):
+    """Read a sentence like "heavy rain from 3 pm to 4:30" or "drizzle 20 min ago, still going".
+    Returns answer (yes / no / None), amount, started, ended and a plain summary of what was understood."""
+    now = now or time.time()
+    t = " " + re.sub(r"\s+", " ", str(text or "").lower()) + " "
+    out = {"answer": None, "amount": None, "started": None, "ended": None}
+    if re.search(r"\b(no rain|not rain|didn'?t rain|did not rain|no it|dry|stayed dry|wasn'?t raining|sunny|clear)\b", t):
+        out["answer"] = "no"
+    elif re.search(r"rain|drizzl|pour|shower|storm|wet|spit|sprinkl", t):
+        out["answer"] = "yes"
+    for name, pat in _AMOUNT_WORDS:
+        if re.search(pat, t):
+            out["amount"] = name
+            break
+    T = r"(\d{1,2}(?:[:.h]\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)?)"
+    m = re.search(r"(?:from|between)\s+" + T + r"\s*(?:to|till|until|and|-|–)\s*" + T, t) or re.search(T + r"\s*(?:-|–|to)\s*" + T, t)
+    if m:
+        a, b = m.group(1), m.group(2)
+        if re.search(r"[ap]\.?m", a) and not re.search(r"[ap]\.?m", b):   # "3 pm to 4:30" -> 4:30 pm
+            b += " " + re.search(r"([ap])\.?m", a).group(1) + "m"
+        out["started"], out["ended"] = _parse_clock(a, now), _parse_clock(b, now)
+        if out["started"] and out["ended"] and out["ended"] < out["started"]:
+            out["started"] -= 86400
+    else:
+        m = re.search(r"(?:since|at|around|about|from|started)\s+" + T, t)
+        if m:
+            out["started"] = _parse_clock(m.group(1), now)
+        m = re.search(r"(?:until|till|stopped at|ended at|to)\s+" + T, t)
+        if m:
+            out["ended"] = _parse_clock(m.group(1), now)
+    m = re.search(r"(\d+|an?|half an?)\s*(min|minute|minutes|mins|hr|hrs|hour|hours)\s*ago", t)
+    if m and not out["started"]:
+        n = 0.5 if m.group(1).startswith("half") else 1 if m.group(1) in ("a", "an") else int(m.group(1))
+        out["started"] = now - n * (3600 if m.group(2).startswith("h") else 60)
+    if not out["started"]:
+        for word, hh in (("this morning", 8), ("morning", 8), ("this afternoon", 15), ("afternoon", 15), ("this evening", 19),
+                         ("evening", 19), ("tonight", 21), ("last night", -2), ("overnight", -2)):
+            if word in t:
+                lt = time.localtime(now)
+                base = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+                out["started"] = base + (hh if hh >= 0 else 0) * 3600 + (-2 * 3600 if hh < 0 else 0)
+                if out["started"] > now:
+                    out["started"] -= 86400
+                break
+    m = re.search(r"for\s+(\d+|an?|half an?)\s*(min|minute|minutes|mins|hr|hrs|hour|hours)", t)
+    if m and out["started"] and not out["ended"]:
+        n = 0.5 if m.group(1).startswith("half") else 1 if m.group(1) in ("a", "an") else int(m.group(1))
+        out["ended"] = out["started"] + n * (3600 if m.group(2).startswith("h") else 60)
+    if out["answer"] == "yes" and not out["started"] and re.search(r"\b(now|raining|is rain|it'?s rain|right now|currently|still)\b", t):
+        out["started"] = now
+    if re.search(r"\b(stopped|has stopped|over now|ended)\b", t) and out["answer"] is None:
+        out["answer"] = "yes"   # "it just stopped": it was raining
+    if re.search(r"\b(stopped|just stopped|has stopped|over now|ended)\b", t) and not out["ended"]:
+        out["ended"] = now
+        if not out["started"]:
+            out["started"] = now - 1800
+    for k in ("started", "ended"):
+        if out[k] and out[k] > now + 600:
+            out[k] = None
+    out["summary"] = rain_summary(out)
+    return out
+
+
+def rain_summary(a):
+    if a.get("answer") == "no":
+        return "stayed dry" + (f" around {time.strftime('%H:%M', time.localtime(a['started']))}" if a.get("started") else "")
+    if a.get("answer") != "yes":
+        return "couldn't tell whether it rained"
+    bits = [(a.get("amount") or "") + (" rain" if a.get("amount") != "drizzle" else "")]
+    hm = lambda x: time.strftime("%H:%M", time.localtime(x))   # noqa: E731
+    if a.get("started") and a.get("ended"):
+        bits.append(f"{hm(a['started'])} to {hm(a['ended'])}")
+    elif a.get("started"):
+        bits.append("now" if time.time() - a["started"] < 300 else f"from {hm(a['started'])}")
+    elif a.get("ended"):
+        bits.append(f"until {hm(a['ended'])}")
+    return " ".join(b for b in bits if b.strip()).strip() or "rain"
+
+
+def _rain_fields(body, base=None):
+    """Validated amount / started / ended / note from a request body, filled in from the note's text."""
+    note = re.sub(r"\s+", " ", str(body.get("note") or body.get("text") or "")).strip()[:300]
+    parsed = parse_rain_text(note) if note else {}
+    amount = str(body.get("amount") or parsed.get("amount") or "").lower() or None
+    if amount not in RAIN_AMOUNTS:
+        amount = None
+
+    def ts(k):
+        v = body.get(k)
+        try:
+            v = float(v) if v not in (None, "") else parsed.get(k)
+        except (TypeError, ValueError):
+            v = parsed.get(k)
+        return v if v and abs(v - time.time()) < 3 * 86400 else None
+    started, ended = ts("started"), ts("ended")
+    if started and ended and ended < started:
+        started, ended = ended, started
+    return {"amount": amount, "started": started, "ended": ended, "note": note or None, "parsed": parsed}
+
+
+def _rise_peak(nid, t0, t1):
+    """How far humidity jumped (vs the hour before) and how high it went in t0..t1 at node nid."""
+    c = _ctx(nid, t0 - 3600, t1)
+    hd = c["hum"]
+    win = [k for k in sorted(hd) if t0 <= k * 300 <= t1]
+    rise = max((hd[k] - min([hd[j] for j in range(k - 12, k) if j in hd] or [hd[k]]) for k in win), default=None)
+    peak = max((hd[k] for k in win), default=None)
+    return (round(rise, 1) if rise is not None else None), (round(peak, 1) if peak is not None else None), c
+
+
+@app.post("/api/rain/parse")
+def api_rain_parse():
+    """Preview what the hub understood from a sentence (nothing is saved)."""
+    body = request.get_json(silent=True) or {}
+    return jsonify(parse_rain_text(body.get("text", "")))
+
+
+@app.post("/api/rain/report")
+def api_rain_report():
+    """Tell the hub about rain (or that it stayed dry) without being asked: from buttons, or a typed sentence."""
+    body = request.get_json(silent=True) or {}
+    f = _rain_fields(body)
+    answer = str(body.get("answer") or f["parsed"].get("answer") or "").lower()
+    if answer not in ("yes", "no"):
+        return jsonify(error="I couldn't tell whether you mean it rained or stayed dry. Try \"raining now\" or \"no rain today\"."), 400
+    outs = outdoor_nodes()
+    if not outs:
+        return jsonify(error="Mark a node as outdoor first (Settings), so the rain learner has a sensor to learn from"), 400
+    now = time.time()
+    at = f["started"] or now
+    end = f["ended"] or (min(now, at + 1800) if answer == "yes" else None)
+    nid = outs[0]
+    rise, peak, c = _rise_peak(nid, at - 1800, max(at + 900, end or at + 900))
+    x, _raw = _rain_x(c, at - 3600) if c["hum"] else (None, None)
+    pred = rain_prob(x) if x else None
+    fc = any(abs(e["ts"] - at) <= 5400 for e in _forecast_rain(c["wx"], at - 7200, at + 7200)) if c["wx"] else False
+    with db_lock:
+        cur = db.execute("INSERT INTO rain_checks (ts, node, forecast, fc_desc, sensor, rise, peak, pred, asked, answer, answered, "
+                         "amount, started, ended, note, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         (at, nid, int(fc), "rain", 0, rise, peak, round(pred, 3) if pred is not None else None, None, answer, now,
+                          f["amount"] if answer == "yes" else None, at, end, f["note"], "report"))
+        cid = cur.lastrowid
+        db.commit()
+    rain_state["outlook_at"] = 0
+    a = {"answer": answer, "amount": f["amount"], "started": at, "ended": end}
+    log_event(nid, "rain", "info", f"You reported: {rain_summary(a)}" + (f" ({f['note']})" if f["note"] else ""))
+    return jsonify(ok=True, id=cid, understood=rain_summary(a), thanks=_rain_thanks(answer))
+
+
 @app.post("/api/rain/<int:cid>/answer")
 def api_rain_answer(cid):
     body = request.get_json(silent=True) or {}
     a = str(body.get("answer") or request.args.get("a") or "").lower()
     if a not in ("yes", "no", "unsure"):
         return jsonify(error="answer must be yes, no or unsure"), 400
+    f = _rain_fields(body)
     with db_lock:
-        n = db.execute("UPDATE rain_checks SET answer = ?, answered = ? WHERE id = ?", (a, time.time(), cid)).rowcount
+        n = db.execute("UPDATE rain_checks SET answer = ?, answered = ?, amount = COALESCE(?, amount), started = COALESCE(?, started), "
+                       "ended = COALESCE(?, ended), note = COALESCE(?, note) WHERE id = ?",
+                       (a, time.time(), f["amount"] if a == "yes" else None, f["started"] if a == "yes" else None,
+                        f["ended"] if a == "yes" else None, f["note"], cid)).rowcount
+        if n and a == "yes" and f["started"]:   # re-measure the humidity jump over the time you gave
+            row = db.execute("SELECT node FROM rain_checks WHERE id = ?", (cid,)).fetchone()
+        else:
+            row = None
         db.commit()
     if not n:
         return jsonify(error="no such question"), 404
+    if row:
+        rise, peak, _c = _rise_peak(row[0], f["started"] - 1800, (f["ended"] or f["started"] + 1800))
+        if rise is not None:
+            with db_lock:
+                db.execute("UPDATE rain_checks SET rise = ?, peak = ? WHERE id = ?", (rise, peak, cid))
+                db.commit()
     rain_state["outlook_at"] = 0
-    return jsonify(ok=True, thanks=_rain_thanks(a))
+    det = {"answer": a, **{k: f[k] for k in ("amount", "started", "ended")}}
+    return jsonify(ok=True, thanks=_rain_thanks(a), understood=rain_summary(det) if a != "unsure" else None)
 
 
 @app.post("/api/rain/retrain")
@@ -4955,7 +5323,7 @@ def api_interruptions():
 @app.get("/api/interruptions.csv")
 def api_interruptions_csv():
     d = interruptions(arg_num("days", 30, 1, 365))
-    t = lambda x: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(x)) if x else ""
+    t = lambda x: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(x)) if x else ""  # noqa: E731
     rows = []
     for o in d["outages"]:
         nodes_txt = "; ".join(f"{k}: {v['missing']} missing" for k, v in o["nodes"].items())
@@ -5000,6 +5368,7 @@ def _public_url():
 
 @app.get("/api/config")
 def api_config():
+    """Settings the dashboard displays (no secrets)."""
     return jsonify({
         "version": HUB_VERSION,
         "limits": {k: v for k, v in LIMITS.items()}, "pi_temp_high": PI_TEMP_HIGH,
@@ -5039,7 +5408,7 @@ def api_alert_test():
         return jsonify(error="no notification channel set up (alerts.env)"), 400
     try:
         _send("IoT Hub: test notification", f"Alerts are working. Sent {fmt_time(time.time())}.", "info")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         return jsonify(error=f"sending failed: {e}"), 502
     return jsonify(ok=True)
 
@@ -5048,7 +5417,7 @@ def valid_target(nid):
     return nid == "all" or (ID_RE.match(nid) and nid != PI_ID)
 
 
-ALLOWED_CMDS = re.compile(r"^(reboot|info|identify|brightness \d{1,3}|interval \d{1,4})$")
+ALLOWED_CMDS = re.compile(r"^(reboot|info|identify|brightness \d{1,3}|interval \d{1,4}|keepawake (auto|always|off))$")
 
 
 @app.post("/api/nodes/<nid>/cmd")
@@ -5064,6 +5433,7 @@ def api_cmd(nid):
 
 @app.post("/api/nodes/<nid>/profile")
 def api_profile(nid):
+    """Friendly name and indoor/outdoor. An empty name goes back to the node ID."""
     if not ID_RE.match(nid) or nid == PI_ID:
         return jsonify(error="bad node id"), 400
     body = request.get_json(silent=True) or {}
@@ -5081,6 +5451,7 @@ def api_profile(nid):
 
 @app.post("/api/nodes/<nid>/forget")
 def api_forget(nid):
+    """Remove an old node (e.g. after a rename) from the dashboard and its retained topics."""
     if not ID_RE.match(nid) or nid == PI_ID:
         return jsonify(error="bad node id"), 400
     for t in ("status", "info", "led/state"):
@@ -5091,11 +5462,13 @@ def api_forget(nid):
     return jsonify(ok=True)
 
 
+
+# ---------------------------------------------------------------- e-ink display
+# The display service (hub_display.py, iothub-display.service) owns the serial
+# port and the ST-LINK. The hub only reads its status file and hands it
+# requests through display.request, the same way the speaker works.
 DISPLAY_STATUS = os.path.join(DATA_DIR, "display.json")
 DISPLAY_REQUEST = os.path.join(DATA_DIR, "display.request")
-DISPLAY_UPLOAD = os.path.join(DATA_DIR, "display-upload.bin")
-DISPLAY_BUNDLED = os.path.expanduser("~/iothub-app/display/EinkHub.bin")
-DISPLAY_FW_MAX = 2 * 1024 * 1024
 
 
 def display_status():
@@ -5106,10 +5479,14 @@ def display_status():
         return {"installed": False}
     d["installed"] = True
     d["age_s"] = round(time.time() - float(d.get("updated") or 0))
+    # the service rewrites the file at least every update interval; a stale
+    # file means it is stopped
     if d["age_s"] > 180 and not d.get("flashing"):
         d["state"] = "service stopped"
     d["request_pending"] = os.path.exists(DISPLAY_REQUEST)
-    d["bundled_file"] = os.path.exists(DISPLAY_BUNDLED)
+    # firmware updates are done on the Pi (iothub display flash), not from the web page
+    for k in ("flash_log", "flash_file", "flash_started", "flash_result", "bundled", "joystick", "motion"):
+        d.pop(k, None)
     return d
 
 
@@ -5120,7 +5497,7 @@ def display_request(obj):
     if not st.get("installed"):
         return jsonify(error="The display service is not installed. Run setup-display.sh on the Pi."), 400
     if st.get("flashing"):
-        return jsonify(error="A firmware update is in progress"), 409
+        return jsonify(error="The display is being updated on the Pi - try again in a minute"), 409
     tmp = DISPLAY_REQUEST + ".tmp"
     with open(tmp, "w") as f:
         json.dump(obj, f)
@@ -5128,26 +5505,10 @@ def display_request(obj):
     return jsonify(ok=True)
 
 
-def check_display_firmware(data):
-    if len(data) < 1024:
-        return "That file is too small to be firmware"
-    if len(data) > DISPLAY_FW_MAX:
-        return "That file does not fit in the board's 2 MB flash"
-    if data[:4] == b"\x7fELF":
-        return "That is an .elf file - upload the .bin"
-    sp, reset = struct.unpack("<II", data[:8])
-    if not 0x20000000 <= sp <= 0x200C0004:
-        return "Not STM32U5 firmware (stack pointer is not in RAM)"
-    if not (0x08000000 <= reset < 0x08000000 + DISPLAY_FW_MAX and reset & 1):
-        return "Not linked for this board (reset vector is not in flash)"
-    return None
-
-
 @app.get("/api/display")
 def api_display():
     d = display_status()
     if g.role != "admin":
-        d.pop("flash_log", None)
         d.pop("port", None)
     return jsonify(d)
 
@@ -5169,8 +5530,6 @@ def api_display_settings():
             out["cycle"] = c
         if "invert" in body:
             out["invert"] = 1 if body["invert"] else 0
-        if "rotate" in body:
-            out["rotate"] = int(body["rotate"]) & 3
     except (TypeError, ValueError):
         return jsonify(error="bad setting"), 400
     if len(out) == 1:
@@ -5178,43 +5537,19 @@ def api_display_settings():
     return display_request(out)
 
 
-@app.post("/api/display/flash")
-def api_display_flash():
-    n = request.content_length or 0
-    if n:
-        if n > DISPLAY_FW_MAX + 1:
-            return jsonify(error="That file does not fit in the board's 2 MB flash"), 413
-        data = request.get_data(cache=False)
-        err = check_display_firmware(data)
-        if err:
-            return jsonify(error=err), 400
-        name = re.sub(r"[^A-Za-z0-9._ -]", "", str(request.args.get("name", "upload.bin")))[:60] or "upload.bin"
-        tmp = DISPLAY_UPLOAD + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(data)
-        os.replace(tmp, DISPLAY_UPLOAD)
-        r = display_request({"action": "flash", "file": DISPLAY_UPLOAD, "label": name})
-    else:
-        if not os.path.exists(DISPLAY_BUNDLED):
-            return jsonify(error="No bundled firmware - run setup-display.sh, or upload a .bin"), 400
-        r = display_request({"action": "flash", "file": DISPLAY_BUNDLED, "label": "bundled"})
-    if isinstance(r, tuple):
-        return r
-    log_event(PI_ID, "start", "info", "E-ink display firmware update started")
-    return r
-
 workers, workers_restarts, workers_errors = {}, {}, {}
 
 
 def spawn(fn):
+    """Run a background job forever: if it crashes, log it and restart it after 10 s."""
     name = fn.__name__
 
     def runner():
         while True:
             try:
                 fn()
-                return
-            except Exception as e:
+                return  # job finished normally (e.g. startup report)
+            except Exception as e:  # noqa: BLE001
                 workers_restarts[name] = workers_restarts.get(name, 0) + 1
                 workers_errors[name] = f"{type(e).__name__}: {e}"[:200]
                 log.exception("background job %s crashed - restarting in 10 s", name)
@@ -5233,7 +5568,7 @@ def main():
     signal.signal(signal.SIGINT, on_shutdown)
     load_active_alerts()
     mq = make_mqtt()
-    if _ntp_synced() or PROC_UP_AT_START > 600:
+    if _ntp_synced() or PROC_UP_AT_START > 600:  # service restart: the clock is already right
         clock_ready(verified=True)
     for fn in (pi_loop, adafruit_loop, flush_loop, cleanup_loop, time_loop, notify_loop, alert_loop, email_loop,
                report_loop, outage_loop, gh_loop, speak_loop, summary_loop,
