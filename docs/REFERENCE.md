@@ -10,6 +10,7 @@ Everything you can run, set or call. For an overview and setup steps, see the [R
    2. [Nodes](#22-nodes)
    3. [Reports and data](#23-reports-and-data)
    4. [Maintenance](#24-maintenance)
+   5. [E-ink display](#25-e-ink-display)
 3. [Node settings](#3-node-settings)
 4. [Hub settings](#4-hub-settings)
    1. [Config files](#41-config-files)
@@ -99,6 +100,20 @@ take `<node|all>` act on one node or every node.
 | `iothub test-alert` | send a test notification |
 | `iothub restart` | restart the hub service |
 
+### 2.5 E-ink display
+
+Needs `setup-display.sh`.
+
+| Command | |
+| --- | --- |
+| `iothub display` | board connected, firmware, joystick, settings, last update, last firmware update |
+| `iothub display refresh` | send fresh pages now |
+| `iothub display set <cycle\|invert\|rotate> <value>` | `cycle` 0 / 30 / 60 / 300 s, `invert` 0 / 1, `rotate` 0–3 (×90°) |
+| `iothub display flash [file.bin]` | update the firmware through the board's ST-LINK (no file: the bundled version); the file is checked first |
+| `iothub display build` | compile `~/iothub-app/display/EinkHub` on the Pi and offer to flash; installs arduino-cli and the STM32 core the first time |
+| `iothub display pages` | print the pages without sending them |
+| `iothub display logs` / `restart` | display service log / restart it |
+
 ## 3. Node settings
 
 `iot_node/secrets.h`, copied from `secrets.example.h` and ignored by git. Rebuild and update the
@@ -158,6 +173,7 @@ All in `pi/`, run on the Pi as your normal user. Each is safe to run again to ch
 | `setup-weather.sh` | weather location, rain alerts, tips, summary time |
 | `setup-speaker.sh` | optional spoken summary on a Google speaker (needs `SPEAKER_ENABLED=yes`) |
 | `setup-google.sh` | Google Home link (prints the values for the Google Home Developer Console) |
+| `setup-display.sh` | e-ink display service `iothub-display`, OpenOCD, bundled firmware; adds you to `dialout` and `plugdev` |
 | `setup-network.sh` | Ethernet mode access point `IoTHub` |
 | `protect-sd.sh` | logs in RAM, `noatime`, no SD swap, time zone |
 | `optimize-boot.sh` | trims boot-time services and hardware probing |
@@ -215,6 +231,7 @@ from `/api/login`.
 | `GET /api/rain` | rain `outlook` (chance in the next 2 h, reasons), `open` questions, your `recent` answers, `model` (examples, weights, "it's raining" signature), `score` (rains caught and false alarms, next to the forecast) |
 | `GET /api/health` | background jobs, storage, broker |
 | `GET /api/config` | limits and settings (no secrets) |
+| `GET /api/display` | e-ink display: `state`, `firmware`, `bundled`, `joystick`, `settings`, `pages`, `last_update`, `flashing`, `flash_result` (admins also get `flash_log` and `port`) |
 | `GET /api/me` | current role |
 
 ### 7.2 Downloads
@@ -245,6 +262,9 @@ from `/api/login`.
 | `POST /api/alerts/<key>/ack` | – | acknowledge / un-acknowledge an alert |
 | `POST /api/alerts/test` | – | send a test notification |
 | `POST /api/summary/speak` | `{"day": "yesterday"}` or `{"text": "…"}` | speak on the Google speaker |
+| `POST /api/display/refresh` | – | e-ink display: send fresh pages now |
+| `POST /api/display/settings` | `{"cycle": 60, "invert": 1, "rotate": 0}` | any of the three |
+| `POST /api/display/flash` | – or the raw `.bin` (`Content-Type: application/octet-stream`, `?name=file.bin`) | update the display firmware: bundled version, or the uploaded file after checking its size, stack pointer and reset vector |
 | `POST /api/report/send` | `{"to": "a@b.c", "hours": 24}` | email a report |
 
 ### 7.4 Google Home

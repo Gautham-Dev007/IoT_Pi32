@@ -25,6 +25,7 @@ import re
 import random
 import math
 import shlex
+import struct
 import sqlite3
 import threading
 import time
@@ -42,7 +43,7 @@ DATA_DIR = os.path.join(HOME, "iothub-data")
 DB_PATH = os.path.join(DATA_DIR, "readings.db")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
-HUB_VERSION = "2.19"
+HUB_VERSION = "2.20"
 PI_ID = "pi"
 PI_EVERY_S = 10
 ID_RE = re.compile(r"^[a-z0-9_-]{1,24}$")
@@ -5089,6 +5090,118 @@ def api_forget(nid):
         nodes.pop(nid, None)
     return jsonify(ok=True)
 
+
+DISPLAY_STATUS = os.path.join(DATA_DIR, "display.json")
+DISPLAY_REQUEST = os.path.join(DATA_DIR, "display.request")
+DISPLAY_UPLOAD = os.path.join(DATA_DIR, "display-upload.bin")
+DISPLAY_BUNDLED = os.path.expanduser("~/iothub-app/display/EinkHub.bin")
+DISPLAY_FW_MAX = 2 * 1024 * 1024
+
+
+def display_status():
+    try:
+        with open(DISPLAY_STATUS) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {"installed": False}
+    d["installed"] = True
+    d["age_s"] = round(time.time() - float(d.get("updated") or 0))
+    if d["age_s"] > 180 and not d.get("flashing"):
+        d["state"] = "service stopped"
+    d["request_pending"] = os.path.exists(DISPLAY_REQUEST)
+    d["bundled_file"] = os.path.exists(DISPLAY_BUNDLED)
+    return d
+
+
+def display_request(obj):
+    if os.path.exists(DISPLAY_REQUEST):
+        return jsonify(error="The display is still busy with the last request - try again in a few seconds"), 409
+    st = display_status()
+    if not st.get("installed"):
+        return jsonify(error="The display service is not installed. Run setup-display.sh on the Pi."), 400
+    if st.get("flashing"):
+        return jsonify(error="A firmware update is in progress"), 409
+    tmp = DISPLAY_REQUEST + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f)
+    os.replace(tmp, DISPLAY_REQUEST)
+    return jsonify(ok=True)
+
+
+def check_display_firmware(data):
+    if len(data) < 1024:
+        return "That file is too small to be firmware"
+    if len(data) > DISPLAY_FW_MAX:
+        return "That file does not fit in the board's 2 MB flash"
+    if data[:4] == b"\x7fELF":
+        return "That is an .elf file - upload the .bin"
+    sp, reset = struct.unpack("<II", data[:8])
+    if not 0x20000000 <= sp <= 0x200C0004:
+        return "Not STM32U5 firmware (stack pointer is not in RAM)"
+    if not (0x08000000 <= reset < 0x08000000 + DISPLAY_FW_MAX and reset & 1):
+        return "Not linked for this board (reset vector is not in flash)"
+    return None
+
+
+@app.get("/api/display")
+def api_display():
+    d = display_status()
+    if g.role != "admin":
+        d.pop("flash_log", None)
+        d.pop("port", None)
+    return jsonify(d)
+
+
+@app.post("/api/display/refresh")
+def api_display_refresh():
+    return display_request({"action": "refresh"})
+
+
+@app.post("/api/display/settings")
+def api_display_settings():
+    body = request.get_json(silent=True) or {}
+    out = {"action": "settings"}
+    try:
+        if "cycle" in body:
+            c = int(body["cycle"])
+            if c not in (0, 30, 60, 300):
+                return jsonify(error="Auto-cycle must be off, 30 s, 1 min or 5 min"), 400
+            out["cycle"] = c
+        if "invert" in body:
+            out["invert"] = 1 if body["invert"] else 0
+        if "rotate" in body:
+            out["rotate"] = int(body["rotate"]) & 3
+    except (TypeError, ValueError):
+        return jsonify(error="bad setting"), 400
+    if len(out) == 1:
+        return jsonify(error="nothing to change"), 400
+    return display_request(out)
+
+
+@app.post("/api/display/flash")
+def api_display_flash():
+    n = request.content_length or 0
+    if n:
+        if n > DISPLAY_FW_MAX + 1:
+            return jsonify(error="That file does not fit in the board's 2 MB flash"), 413
+        data = request.get_data(cache=False)
+        err = check_display_firmware(data)
+        if err:
+            return jsonify(error=err), 400
+        name = re.sub(r"[^A-Za-z0-9._ -]", "", str(request.args.get("name", "upload.bin")))[:60] or "upload.bin"
+        tmp = DISPLAY_UPLOAD + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, DISPLAY_UPLOAD)
+        r = display_request({"action": "flash", "file": DISPLAY_UPLOAD, "label": name})
+    else:
+        if not os.path.exists(DISPLAY_BUNDLED):
+            return jsonify(error="No bundled firmware - run setup-display.sh, or upload a .bin"), 400
+        r = display_request({"action": "flash", "file": DISPLAY_BUNDLED, "label": "bundled"})
+    if isinstance(r, tuple):
+        return r
+    log_event(PI_ID, "start", "info", "E-ink display firmware update started")
+    return r
 
 workers, workers_restarts, workers_errors = {}, {}, {}
 

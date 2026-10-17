@@ -36,6 +36,7 @@ reports and over-the-air updates. Built to keep every reading through Wi-Fi drop
 4. [Hardware](#4-hardware)
    1. [Parts](#41-parts)
    2. [Wiring](#42-wiring)
+   3. [E-ink display (optional)](#43-e-ink-display-optional)
 5. [Getting started](#5-getting-started)
    1. [Prepare the Pi](#51-prepare-the-pi)
    2. [Install the hub](#52-install-the-hub)
@@ -49,6 +50,7 @@ reports and over-the-air updates. Built to keep every reading through Wi-Fi drop
    5. [Common commands](#65-common-commands)
    6. [Status LED](#66-status-led)
    7. [Install the dashboard as an app](#67-install-the-dashboard-as-an-app)
+   8. [E-ink display](#68-e-ink-display)
 7. [Troubleshooting](#7-troubleshooting)
 8. [Project layout](#8-project-layout)
 
@@ -247,6 +249,21 @@ Avoid GPIO 0, which is the BOOT strapping pin. Give each node its own USB supply
 recording when the Pi loses power. For an outdoor node, keep the sensor out of direct rain; some sun
 is fine, since the hub learns when the sun is on it.
 
+### 4.3 E-ink display (optional)
+
+A NUCLEO-U575ZI-Q board with a CY8CKIT-028-EPD e-ink shield shows the hub's pages next to the Pi.
+An HW-504 joystick drives its menu. One USB cable to the Pi carries power, data and firmware updates.
+
+| HW-504 | NUCLEO-U575ZI-Q |
+| --- | --- |
+| GND | GND |
+| +5V | **3V3** (not 5V) |
+| VRx | A6 (PB1): CN10 pin 7, beside D4 |
+| VRy | A8 (PA1): CN10 pin 11, beside D2 |
+| SW | D0 (PG8): the Arduino D0 pin |
+
+A6 and A8 are not printed on the board: they are in the row beside the Arduino pins on CN10. Details, the menu and the serial protocol are in [eink_display/README.md](eink_display/README.md).
+
 ## 5. Getting started
 
 ### 5.1 Prepare the Pi
@@ -291,6 +308,7 @@ The dashboard is now at `http://<pi>:8080`, and at the Funnel link if you turned
 | `setup-google.sh` | Google Home: nodes appear as sensors, readable by voice (needs the Funnel link) |
 | `setup-adafruit.sh` | upload to Adafruit IO (free plan limits respected) |
 | `setup-speaker.sh` | optional: also speak the summary on a Google speaker (off unless `SPEAKER_ENABLED=yes`) |
+| `setup-display.sh` | e-ink display service and OpenOCD for its firmware updates (copy `eink_display` to `~/iothub-ota/` too) |
 | `setup-network.sh` | Ethernet mode: the Pi runs the `IoTHub` Wi-Fi for the nodes |
 | `protect-sd.sh` | fewer SD card writes, time zone (reboot after) |
 | `optimize-boot.sh` | faster boot for a headless Pi (reboot after) |
@@ -393,6 +411,20 @@ Safari → Share → **Add to Home Screen**.
 To let someone else open it, click **Share** at the top of the dashboard: it shows a QR code for the
 public link, ready to scan with a phone camera. Visitors see a read-only guest view.
 
+### 6.8 E-ink display
+
+| On the board | Joystick | Blue button |
+| --- | --- | --- |
+| Pages | left / right: page · press: menu · hold: clean redraw | tap: next page |
+| Menu | up / down: move · right or press: choose · left: back | tap: next item |
+
+The menu has: go to a page, auto-cycle, refresh from the hub, invert colours, rotate joystick,
+clean screen, and About. Settings are kept on the Pi.
+
+To update the firmware, open **Hub → E-ink display** on the dashboard. You can install the
+bundled version or upload a `.bin`. From the command line, run `iothub display flash [file.bin]`.
+`iothub display build` compiles the firmware on the Pi itself.
+
 ## 7. Troubleshooting
 
 | Symptom | Fix |
@@ -408,6 +440,9 @@ public link, ready to scan with a phone camera. Visitors see a read-only guest v
 | Notifications dialog says the hub needs a package | `sudo apt install python3-cryptography`, then `iothub restart` |
 | No Outlook card | needs `setup-weather.sh` and about a day of readings; rain predictions need a node marked outdoor |
 | Gaps after a power cut | normal if the node lost power too; give nodes their own supply |
+| E-ink shows "waiting for the hub" | `iothub display`: board found? `iothub display logs` for errors; replug the ST-LINK USB |
+| Joystick "not found" | wire +5V to **3V3**, check VRx/VRy/SW pins, then press RESET on the board |
+| Display firmware update fails | needs OpenOCD 0.12+: run `iothub display build` once (installs a newer one), or copy the `.bin` to the `NOD_U575ZI` USB drive |
 | Under-voltage warnings | use a 5.1 V 3 A supply for the Pi |
 
 ## 8. Project layout
@@ -417,12 +452,17 @@ iot_node/
   iot_node.ino            node firmware
   secrets.example.h       settings template (copy to secrets.h)
 deploy.sh                 laptop: setup, build, usb, ota, monitor
+eink_display/
+  EinkHub/                e-ink display firmware (NUCLEO-U575ZI-Q + CY8CKIT-028-EPD, HW-504)
+  firmware/               prebuilt .bin, flashed by the Pi
+  README.md               wiring, menu, updates, serial protocol
 pi/
   setup-*.sh              one-time setup scripts (see Getting started)
   protect-sd.sh           SD card protection
   optimize-boot.sh        faster boot
   ota-push                push firmware to nodes
   iothub                  management command
+  hub_display.py          e-ink display service: pages, settings, firmware updates
   dashboard/
     iothub.py             hub service: MQTT, storage, alerts, summaries, weather, predictions,
                           notifications, reports, uploads, Google Home, web API

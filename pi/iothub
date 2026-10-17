@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# iothub - one command to run and look after the IoT hub on the Raspberry Pi.
-# Installed to /usr/local/bin/iothub by setup-dashboard.sh.  Run:  iothub help
 set -uo pipefail
 
 CONF_DIR="$HOME/.config/iothub"
@@ -11,7 +9,6 @@ PORT=8080
 API="http://127.0.0.1:$PORT"
 
 if [[ -f $CONF_DIR/mqtt.env ]]; then
-  # shellcheck disable=SC1091
   source "$CONF_DIR/mqtt.env"
 fi
 M=(-h localhost -u "${MQTT_USER:-esp}" -P "${MQTT_PASS:-}")
@@ -20,7 +17,7 @@ bold() { printf '\e[1m%s\e[0m\n' "$*"; }
 die() { echo "iothub: $*" >&2; exit 1; }
 need_node() { [[ -n ${1:-} ]] || die "which node? e.g.  iothub $2 node1   (iothub nodes lists them)"; }
 valid_id() { [[ $1 =~ ^[a-z0-9_-]{1,24}$ ]] || die "'$1' is not a valid node name"; }
-send_cmd() {  # send_cmd <node|all> <command>
+send_cmd() {
   valid_id "$1"
   mosquitto_pub "${M[@]}" -t "home/$1/cmd" -m "$2" && echo "sent '$2' to $1"
 }
@@ -68,6 +65,18 @@ Data
   iothub reset-all [--yes]       fresh start: clears node buffers, ALL readings, daily summaries,
                                  events and open alerts (backs up first); asks about Adafruit IO
 
+E-ink display (NUCLEO-U575ZI-Q + e-ink shield on the Pi's USB)
+  iothub display                 board connected?, firmware, joystick, settings, last update
+  iothub display refresh         send fresh pages now
+  iothub display set <cycle|invert|rotate> <value>
+                                 cycle 0/30/60/300 s, invert 0/1, rotate 0-3 (x90 deg)
+  iothub display flash [file.bin]  update the board's firmware through its ST-LINK
+                                 (no file: the firmware bundled with the hub)
+  iothub display build           compile EinkHub from source on the Pi (installs the
+                                 Arduino STM32 tools the first time, ~1 GB) and offer to flash
+  iothub display pages           print the pages without sending them
+  iothub display logs|restart    service log / restart the display service
+
 Hub
   iothub restart                 restart the hub service (dashboard, alerts, uploads)
   iothub password                change the dashboard admin password
@@ -80,7 +89,7 @@ api_json() { curl -fsS --max-time 5 "$API$1"; }
 
 cmd_status() {
   bold "Services"
-  for s in iothub mosquitto iothub-firmware tailscaled; do
+  for s in iothub mosquitto iothub-firmware iothub-display tailscaled; do
     st=$(systemctl is-active "$s" 2>/dev/null); printf '  %-17s %s\n' "$s" "$st"
   done
   bold "Dashboard"
@@ -183,7 +192,6 @@ cmd_reset_all() {
   send_cmd all clearbuffer
   sleep 2
   YES=1 RESET_ALL=1 cmd_reset --events --alerts
-  # Adafruit IO history is only deleted when you say so interactively (never with --yes)
   if [[ -f $CONF_DIR/adafruit.env && ${YES:-} != 1 ]] && confirm "Also delete the history stored on Adafruit IO? (feeds are recreated automatically)"; then
     python3 - "$CONF_DIR" <<'PY'
 import json, os, shlex, sys, urllib.request, urllib.error
@@ -218,7 +226,7 @@ cmd_backup() {
   local out="$DATA_DIR/backups/readings-$(date +%Y%m%d-%H%M%S-%3N).db"
   python3 -c "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close()" "$DB" "$out" || return 1
   echo "backup saved: $out ($(du -h "$out" | cut -f1))"
-  ls -1t "$DATA_DIR"/backups/readings-*.db 2>/dev/null | tail -n +11 | xargs -r rm -f   # keep 10
+  ls -1t "$DATA_DIR"/backups/readings-*.db 2>/dev/null | tail -n +11 | xargs -r rm -f
 }
 
 cmd_export() {
@@ -242,7 +250,6 @@ cmd_password() {
 
 cmd_test_alert() {
   [[ -f $CONF_DIR/alerts.env ]] || die "alerts not set up - run: bash ~/iothub-ota/pi/setup-alerts.sh"
-  # shellcheck disable=SC1091
   source "$CONF_DIR/alerts.env"
   [[ -n ${NTFY_TOPIC:-} ]] || die "no ntfy topic set"
   curl -fsS -H "Title: [INFO] IoT Hub test" -H "Tags: information_source" \
@@ -463,6 +470,108 @@ cmd_speak() {
   echo "queued - the speaker starts within a few seconds (iothub logs shows any problem)"
 }
 
+DISP_STATUS="$DATA_DIR/display.json"
+DISP_REQ="$DATA_DIR/display.request"
+DISP_APP="$HOME/iothub-app/display"
+
+disp_status() {
+  python3 - "$DISP_STATUS" <<'PY2'
+import json, sys, time
+try:
+    d = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    print("  no status yet - is the display service installed? (bash ~/iothub-ota/pi/setup-display.sh)"); sys.exit()
+ago = lambda t: "never" if not t else ("%ds ago" % (time.time() - t) if time.time() - t < 120 else time.strftime("%d %b %H:%M", time.localtime(t)))
+s = d.get("settings", {})
+print(f"  board      : {d.get('state')}" + (f" on {d['port']}" if d.get('port') else "") + (f"  ({d['error']})" if d.get('error') else ""))
+print(f"  firmware   : EinkHub {d.get('firmware') or '?'}" + (f"   (bundled: {d['bundled']})" if d.get('bundled') else ""))
+print(f"  joystick   : {'connected' if d.get('joystick') else 'not found'}")
+print(f"  auto-cycle : {s.get('cycle') or 'off'}{' s' if s.get('cycle') else ''}   invert: {'on' if s.get('invert') else 'off'}   rotate: {s.get('rotate', 0) * 90} deg")
+print(f"  pages      : {', '.join(d.get('pages') or []) or '-'}   updated {ago(d.get('last_update'))}")
+r = d.get("flash_result")
+if r: print(f"  last flash : {'OK' if r.get('ok') else 'FAILED'} {ago(r.get('ts'))} - {r.get('msg')}")
+PY2
+}
+
+disp_follow_flash() {
+  python3 - "$DISP_STATUS" "$1" <<'PY2'
+import json, sys, time
+path, t0 = sys.argv[1], float(sys.argv[2])
+seen, started, end = 0, False, time.time() + 240
+while time.time() < end:
+    try:
+        d = json.load(open(path))
+    except (OSError, ValueError):
+        time.sleep(0.5); continue
+    if (d.get("flash_started") or 0) >= t0 - 1:
+        started = True
+        log = d.get("flash_log") or []
+        for _, msg in log[seen:]: print("  " + msg)
+        seen = len(log)
+        r = d.get("flash_result")
+        if not d.get("flashing") and r and r.get("ts", 0) >= t0:
+            sys.exit(0 if r.get("ok") else 1)
+    elif time.time() - t0 > 15 and not started:
+        print("  the display service has not picked up the request - is it running? (iothub display logs)"); sys.exit(1)
+    time.sleep(0.5)
+print("  timed out waiting for the flash to finish"); sys.exit(1)
+PY2
+}
+
+disp_build() {
+  local cli fqbn="STMicroelectronics:stm32:Nucleo_144:pnum=NUCLEO_U575ZI_Q"
+  local idx="https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json"
+  local src="$DISP_APP/EinkHub" out="$DISP_APP/build"
+  [[ -f $src/EinkHub.ino ]] || die "no source in $src - run setup-display.sh first"
+  cli=$(command -v arduino-cli || echo "$HOME/.local/bin/arduino-cli")
+  if [[ ! -x $cli ]]; then
+    echo "Installing arduino-cli to ~/.local/bin ..."
+    mkdir -p "$HOME/.local/bin"
+    curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | BINDIR="$HOME/.local/bin" sh >/dev/null || die "arduino-cli install failed"
+  fi
+  if ! "$cli" core list 2>/dev/null | grep -q '^STMicroelectronics:stm32'; then
+    echo "Installing the STM32 Arduino core (first time only, several minutes)..."
+    "$cli" config init --overwrite >/dev/null 2>&1 || true
+    "$cli" config add board_manager.additional_urls "$idx" >/dev/null
+    "$cli" core update-index >/dev/null && "$cli" core install STMicroelectronics:stm32 || die "core install failed"
+  fi
+  "$cli" lib list 2>/dev/null | grep -q '^Adafruit_GFX_Library\|^Adafruit GFX Library' \
+    || "$cli" lib install "Adafruit GFX Library" "Adafruit BusIO" >/dev/null || die "library install failed"
+  echo "Compiling $src ..."
+  "$cli" compile --fqbn "$fqbn" --output-dir "$out" "$src" | tail -3 || die "compile failed"
+  python3 "$HOME/iothub-app/hub_display.py" --check "$out/EinkHub.ino.bin" || exit 1
+  if confirm "Flash it to the display now?"; then cmd_display flash "$out/EinkHub.ino.bin"; fi
+}
+
+cmd_display() {
+  local sub=${1:-status}; shift || true
+  case $sub in
+    status) bold "E-ink display"; disp_status;;
+    logs) exec journalctl -u iothub-display -f -n 50;;
+    restart) sudo systemctl restart iothub-display && echo "display service restarted";;
+    refresh) echo '{"action": "refresh"}' > "$DISP_REQ"; echo "queued - new pages within a few seconds";;
+    pages) python3 "$HOME/iothub-app/hub_display.py" --dry-run;;
+    set)
+      [[ ${1:-} =~ ^(cycle|invert|rotate)$ && ${2:-} =~ ^[0-9]+$ ]] || die "usage: iothub display set <cycle|invert|rotate> <value>"
+      printf '{"action": "settings", "%s": %d}\n' "$1" "$2" > "$DISP_REQ"; echo "queued - the display applies it within a few seconds";;
+    flash)
+      local f=${1:-$DISP_APP/EinkHub.bin} t
+      [[ -f $f ]] || die "no firmware file $f"
+      python3 "$HOME/iothub-app/hub_display.py" --check "$f" || exit 1
+      if systemctl is-active --quiet iothub-display; then
+        f=$(realpath "$f"); [[ $f == "$DISP_APP/"* ]] || { install -m 644 "$f" "$DATA_DIR/display-upload.bin"; f="$DATA_DIR/display-upload.bin"; }
+        t=$(date +%s)
+        python3 -c 'import json,sys; print(json.dumps({"action": "flash", "file": sys.argv[1], "label": sys.argv[2]}))' "$f" "$(basename "${1:-EinkHub.bin}")" > "$DISP_REQ"
+        echo "Flashing (the screen keeps its last picture until the board restarts)..."
+        disp_follow_flash "$t"
+      else
+        python3 "$HOME/iothub-app/hub_display.py" --flash "$f"
+      fi;;
+    build) disp_build;;
+    *) die "unknown: iothub display $sub   (status, refresh, set, flash, build, pages, logs, restart)";;
+  esac
+}
+
 case ${1:-help} in
   status) cmd_status;;
   nodes) cmd_nodes;;
@@ -491,6 +600,7 @@ case ${1:-help} in
   rain) cmd_rain "${2:-}";;
   outlook|forecast) cmd_outlook;;
   name|label) shift; cmd_name "$@";;
+  display|eink) shift; cmd_display "$@";;
   help|-h|--help) usage;;
   *) echo "unknown command: $1"; echo; usage; exit 1;;
 esac

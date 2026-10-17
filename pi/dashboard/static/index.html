@@ -156,6 +156,11 @@ select.btn, input.btn { cursor: auto; }
 .chart-label { font-size: 13px; font-weight: 500; color: var(--ink-2); margin: 0 0 2px; }
 .report-form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .report-form input { flex: 1; min-width: 200px; }
+.disp-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 14px; }
+.disp-ctl label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-3); }
+.disp-ctl label.btn { color: inherit; cursor: pointer; }
+.disp-log { margin: 12px 0 0; padding: 10px 12px; max-height: 180px; overflow: auto; background: var(--sunken); border-radius: 8px;
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chart canvas { width: 100%; height: 100%; display: block; }
 .tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--rule-2); border-radius: 8px;
        padding: 7px 10px; font-size: 12.5px; box-shadow: 0 6px 18px rgba(15, 26, 36, .14); display: none; white-space: nowrap; z-index: 2; }
@@ -676,6 +681,21 @@ dialog .row { display: flex; gap: 8px; justify-content: flex-end; }
         <div class="panel"><div class="ph"><h2>Data storage</h2><p>Readings are collected in memory and written to the SD card in batches to reduce wear.</p></div><dl class="kv" id="storage"></dl></div>
         <div class="panel"><div class="ph"><h2>Hub service</h2><span id="healthChip"></span></div>
           <div class="scroll-x"><table class="tbl"><thead><tr><th>Background job</th><th>State</th><th>Restarts</th><th>Last error</th></tr></thead><tbody id="jobs"></tbody></table></div></div>
+      </div>
+      <div class="panel" id="dispPanel"><div class="ph"><h2>E-ink display</h2><span id="dispChip"></span>
+          <p>The NUCLEO board and e-ink screen on the Pi's USB. Use the joystick (or the blue button) on the board for its menu.</p></div>
+        <dl class="kv" id="dispKv"></dl>
+        <div class="disp-ctl admin-only" id="dispCtl" hidden>
+          <label>Auto-cycle <select class="btn" id="dispCycle"><option value="0">Off</option><option value="30">30 s</option><option value="60">1 min</option><option value="300">5 min</option></select></label>
+          <label>Colours <select class="btn" id="dispInvert"><option value="0">Normal</option><option value="1">Inverted</option></select></label>
+          <label>Joystick <select class="btn" id="dispRotate"><option value="0">As wired</option><option value="1">Turned 90°</option><option value="2">Turned 180°</option><option value="3">Turned 270°</option></select></label>
+          <button class="btn" type="button" id="dispRefresh">Refresh now</button>
+        </div>
+        <div class="disp-ctl admin-only" id="dispFw" hidden>
+          <button class="btn primary" type="button" id="dispFlashBundled"></button>
+          <label class="btn" for="dispFile">Upload firmware (.bin)…</label><input type="file" id="dispFile" accept=".bin,application/octet-stream" hidden>
+        </div>
+        <pre class="disp-log" id="dispLog" hidden></pre>
       </div>
     </section>
   </main>
@@ -1687,6 +1707,7 @@ function renderHub() {
     .filter(r => r[1]).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
 }
 async function loadHub() {
+  loadDisplay();
   renderHub();
   try {
     S.cfg = await api('/api/config');
@@ -1710,6 +1731,76 @@ async function loadHub() {
       <td class="small muted">${esc(t.last_error || '')}</td></tr>`).join('');
   } catch {  }
 }
+
+const disp = { d: null, poll: null, busy: false };
+async function loadDisplay() {
+  let d;
+  try { d = await api('/api/display'); } catch { return; }
+  disp.d = d; renderDisplay();
+  clearTimeout(disp.poll);
+  if (d.flashing || d.request_pending) disp.poll = setTimeout(loadDisplay, 1500);
+}
+function renderDisplay() {
+  const d = disp.d || {}, st = d.state || 'unknown', s = d.settings || {};
+  const chip = !d.installed ? ['info', 'Not installed'] : d.flashing ? ['warn', 'Updating firmware'] : st === 'connected' ? ['ok', 'Connected']
+    : st === 'service stopped' ? ['crit', 'Service stopped'] : ['warn', 'Board not found'];
+  $('#dispChip').innerHTML = `<span class="sev ${chip[0]}">${chip[1]}</span>`;
+  const newer = d.bundled && d.firmware && d.firmware !== d.bundled;
+  const fr = d.flash_result;
+  $('#dispKv').innerHTML = (!d.installed ? [['Status', 'Not set up. Run setup-display.sh on the Pi.']] : [
+      ['Firmware', d.firmware ? `EinkHub ${esc(d.firmware)}${newer ? ` <span class="sev info">${esc(d.bundled)} available</span>` : ''}` : null],
+      ['Joystick', d.joystick == null ? (d.firmware === '1.x' ? 'needs firmware 2.0' : null) : d.joystick ? 'HW-504 connected' : 'not found (check wiring)'],
+      ['Pages', d.pages?.length ? esc(d.pages.join(', ')) : null],
+      ['Last update', d.last_update ? ago(d.last_update) : null],
+      ['Settings', d.firmware === '1.x' ? null : `auto-cycle ${s.cycle ? (s.cycle < 60 ? s.cycle + ' s' : s.cycle / 60 + ' min') : 'off'}, ${s.invert ? 'inverted' : 'normal'} colours, joystick ${(s.rotate || 0) * 90}°`],
+      ['Last firmware update', fr ? `${fr.ok ? '' : '<span style="color:var(--crit)">'}${esc(fr.msg)}${fr.ok ? '' : '</span>'} (${ago(fr.ts)})` : null],
+      ['Problem', d.error && st !== 'connected' ? `<span style="color:var(--crit)">${esc(d.error)}</span>` : null]])
+    .filter(r => r[1]).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+  $('#dispCtl').hidden = !d.installed || d.firmware === '1.x';
+  $('#dispFw').hidden = !d.installed;
+  if (!disp.busy) { $('#dispCycle').value = String(s.cycle || 0); $('#dispInvert').value = s.invert ? '1' : '0'; $('#dispRotate').value = String(s.rotate || 0); }
+  const fb = $('#dispFlashBundled');
+  fb.hidden = !d.bundled_file;
+  fb.textContent = d.bundled ? (d.firmware === d.bundled ? `Reinstall ${d.bundled}` : `Install firmware ${d.bundled}`) : 'Install bundled firmware';
+  fb.classList.toggle('primary', !!newer);
+  $$('#dispPanel button, #dispPanel select, #dispFile').forEach(el => { el.disabled = !!d.flashing; });
+  const log = d.flash_log || [];
+  $('#dispLog').hidden = !(d.flashing || (fr && Date.now() / 1000 - fr.ts < 600 && log.length));
+  $('#dispLog').textContent = log.map(([t, m]) => `${new Date(t * 1000).toLocaleTimeString()}  ${m}`).join('\n');
+}
+async function dispSet(k, v) {
+  disp.busy = true;
+  if (await act('/api/display/settings', { [k]: +v }, 'Sent to the display')) setTimeout(loadDisplay, 2500);
+  disp.busy = false;
+}
+$('#dispCycle').onchange = e => dispSet('cycle', e.target.value);
+$('#dispInvert').onchange = e => dispSet('invert', e.target.value);
+$('#dispRotate').onchange = e => dispSet('rotate', e.target.value);
+$('#dispRefresh').onclick = () => act('/api/display/refresh', {}, 'New pages on their way');
+function dispFlashStarted() {
+  toast('Firmware update started - about a minute');
+  disp.d = { ...disp.d, flashing: true, flash_log: [[Date.now() / 1000, 'waiting for the display service']] }; renderDisplay();
+  setTimeout(loadDisplay, 1500);
+}
+$('#dispFlashBundled').onclick = async () => {
+  const d = disp.d || {};
+  if (!confirm(`Flash EinkHub ${d.bundled || ''} to the display? The screen pauses for about a minute.`)) return;
+  if (await act('/api/display/flash', {}, ' ')) dispFlashStarted();
+};
+$('#dispFile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  if (!/\.bin$/i.test(f.name)) return toast('Choose the .bin file (arduino-cli writes it next to the .elf)');
+  if (f.size > 2 * 1024 * 1024) return toast('That file does not fit in the board\'s 2 MB flash');
+  if (!confirm(`Flash ${f.name} (${Math.round(f.size / 1024)} KB) to the display?`)) return;
+  try {
+    const r = await fetch('/api/display/flash?name=' + encodeURIComponent(f.name), { method: 'POST', cache: 'no-store',
+      headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(j.error || `The hub answered ${r.status}`); if (r.status === 403) openLogin(); return; }
+    dispFlashStarted();
+  } catch (err) { toast(err.message); }
+};
 
 window.addEventListener('resize', () => { clearTimeout(window._rz); window._rz = setTimeout(redrawCharts, 120); });
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', redrawCharts);
