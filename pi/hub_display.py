@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
 """
-hub_display.py - show the IoT hub on the e-ink display, and look after it.
+hub_display.py - show Pi server stats on the e-ink display, and look after it.
 
-Reads the hub's own read-only JSON API (http://127.0.0.1:8080/api/nodes,
-/api/health and /api/history - the same data the web dashboard uses, no login
-needed) and sends big, simple pages to the NUCLEO-U575ZI-Q + CY8CKIT-028-EPD
+Reads the Pi's own statistics (/proc, /sys, systemctl, ip - no network API and
+no root) and sends big, simple pages to the NUCLEO-U575ZI-Q + CY8CKIT-028-EPD
 running EinkHub.ino over the ST-LINK USB serial port.
 
 Pages:
-  HUB        "OK" or the number of open alerts, nodes online, hub version + uptime
-  <node>     one page per ESP32 node: temperature, humidity, online/offline,
-             and a 24 h temperature trend chart
-  PI         CPU temperature with its 24 h trend, CPU %, RAM
+  Pi Server   CPU temperature, CPU, RAM, disk, load, uptime, services up
+  CPU temp    with its 24 h trend
+  CPU use     with its 24 h trend
+  Storage     SD card and RAM in GB
+  Network     LAN, Tailscale and Wi-Fi addresses
+  Web apps / Back end / Tailscale   which services are running (SERVICE_PAGES)
 
 Besides the pages it:
   - keeps the display's menu settings (auto-cycle, invert)
     in ~/.config/iothub/display.json and sends them back after a board reset
-  - fills the board's About screen (hub version, LAN address, Tailscale name)
+  - fills the board's About screen (server name, LAN and Tailscale addresses)
   - answers "Refresh from hub" from the board's menu straight away
   - writes its state to ~/iothub-data/display.json for the dashboard and the
     iothub command
@@ -44,8 +45,6 @@ import struct
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 
 MAX_PAGES = 8        # must match EinkHub.ino
 TREND_HOURS = 24
@@ -56,6 +55,7 @@ DATA_DIR = os.path.expanduser("~/iothub-data")
 SETTINGS_FILE = os.path.join(CONF_DIR, "display.json")
 STATUS_FILE = os.path.join(DATA_DIR, "display.json")
 REQUEST_FILE = os.path.join(DATA_DIR, "display.request")
+HISTORY_FILE = os.path.join(DATA_DIR, "display-history.json")
 APP_DIR = os.path.expanduser("~/iothub-app")
 BUNDLED_FW = os.path.join(APP_DIR, "display", "EinkHub.bin")
 BUNDLED_VER = os.path.join(APP_DIR, "display", "VERSION")
@@ -117,30 +117,18 @@ def bundled_version():
         return None
 
 
-# --------------------------------------------------------------------- hub API
-def hub_port():
-    try:
-        with open(os.path.join(CONF_DIR, "dashboard.env")) as f:
-            for line in f:
-                if line.startswith("DASH_PORT="):
-                    return int(line.split("=", 1)[1].strip().strip("'\""))
-    except (OSError, ValueError):
-        pass
-    return 8080
+# --------------------------------------------------------------------- Pi stats
+SERVER_NAME = "Pi Server"    # shown on screen; at most 19 characters
+# (label, systemd unit) per page; at most 4 rows each
+SERVICE_PAGES = [
+    ("Web apps", [("Dashboard", "iothub"), ("SPS stock", "sps-inventory"), ("Nix Notes", "notes")]),
+    ("Back end", [("MQTT", "mosquitto"), ("MariaDB", "mariadb"), ("OTA files", "iothub-firmware")]),
+    ("Tailscale", [("Pi", "tailscaled"), ("SPS link", "tailscaled-sps"),
+                   ("Site link", "tailscaled-site"), ("Notes link", "tailscaled-notes")]),
+]
+HISTORY_SAVE_S = 300     # write the trend history rarely, to spare the SD card
 
 
-def get_json(url, timeout=5):
-    try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:      # /api/health answers 503 + JSON when unhealthy
-        try:
-            return json.load(e)
-        except ValueError:
-            raise e from None
-
-
-# --------------------------------------------------------------------- local Pi stats (fallback)
 def _read(path, default=""):
     try:
         with open(path) as f:
@@ -149,22 +137,100 @@ def _read(path, default=""):
         return default
 
 
-def local_pi():
-    mem = {}
-    for line in _read("/proc/meminfo").splitlines():
-        k, v = line.split(":", 1)
-        mem[k] = int(v.split()[0])
-    du = shutil.disk_usage("/")
-    t = _read("/sys/class/thermal/thermal_zone0/temp").strip()
-    return {
-        "temp": int(t) / 1000 if t.isdigit() else None,
-        "cpu_pct": None,
-        "load": [round(x, 2) for x in os.getloadavg()],
-        "mem_used_mb": (mem.get("MemTotal", 0) - mem.get("MemAvailable", 0)) // 1024,
-        "mem_total_mb": mem.get("MemTotal", 0) // 1024,
-        "disk_used_gb": round(du.used / 1e9, 1), "disk_total_gb": round(du.total / 1e9, 1),
-        "uptime_s": int(float(_read("/proc/uptime", "0").split()[0])),
-    }
+def cpu_times():
+    """(busy, total) jiffies since boot."""
+    v = [int(x) for x in _read("/proc/stat", "cpu 0 0 0 0").split("\n", 1)[0].split()[1:9]]
+    idle = v[3] + (v[4] if len(v) > 4 else 0)
+    return sum(v) - idle, sum(v)
+
+
+class Stats:
+    """Samples the Pi and keeps TREND_HOURS of CPU temperature and load."""
+
+    def __init__(self):
+        self.last_cpu = None
+        saved = read_json(HISTORY_FILE, [])
+        self.history = [h for h in saved if isinstance(h, list) and len(h) == 3]
+        self.saved_at = time.time()
+
+    def cpu_pct(self):
+        """Average CPU use since the previous call."""
+        if self.last_cpu is None:
+            self.last_cpu = cpu_times()
+            time.sleep(0.5)
+        busy, total = cpu_times()
+        db, dt = busy - self.last_cpu[0], total - self.last_cpu[1]
+        self.last_cpu = (busy, total)
+        return 100 * db / dt if dt > 0 else None
+
+    def sample(self, record=True):
+        mem = {}
+        for line in _read("/proc/meminfo").splitlines():
+            k, v = line.split(":", 1)
+            mem[k] = int(v.split()[0])
+        du = shutil.disk_usage("/")
+        t = _read("/sys/class/thermal/thermal_zone0/temp").strip()
+        p = {
+            "temp": int(t) / 1000 if t.isdigit() else None,
+            "cpu": self.cpu_pct(),
+            "load": os.getloadavg(),
+            "mem_used": mem.get("MemTotal", 0) - mem.get("MemAvailable", 0),   # kB
+            "mem_total": mem.get("MemTotal", 0),
+            "swap_used": mem.get("SwapTotal", 0) - mem.get("SwapFree", 0),
+            "swap_total": mem.get("SwapTotal", 0),
+            "disk_used": du.used, "disk_free": du.free, "disk_total": du.total,
+            "uptime": float(_read("/proc/uptime", "0").split()[0]),
+        }
+        if record:
+            now = time.time()
+            self.history.append([now, p["temp"], p["cpu"]])
+            self.history = [h for h in self.history if h[0] > now - TREND_HOURS * 3600]
+            if now - self.saved_at >= HISTORY_SAVE_S:
+                self.save()
+        return p
+
+    def save(self):
+        self.saved_at = time.time()
+        try:
+            write_json(HISTORY_FILE, self.history)
+        except OSError as e:
+            log("history file:", e)
+
+    def trend(self, col):
+        return encode_trend([(h[0], h[col]) for h in self.history if h[col] is not None])
+
+
+def addresses():
+    """{interface: IPv4 address}"""
+    try:
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True, timeout=4).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    found = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) > 3:
+            found.setdefault(parts[1], parts[3].split("/")[0])
+    return found
+
+
+def unit_states(units):
+    """{unit: (ActiveState, seconds in that state or None)}"""
+    try:
+        out = subprocess.run(["systemctl", "show", "-p", "Id,ActiveState,StateChangeTimestampMonotonic"]
+                             + [u + ".service" for u in units],
+                             capture_output=True, text=True, timeout=6).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        log("systemctl:", e)
+        return {}
+    up = float(_read("/proc/uptime", "0").split()[0])
+    states = {}
+    for block in out.split("\n\n"):
+        kv = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        since = int(kv.get("StateChangeTimestampMonotonic") or 0) / 1e6
+        states[kv.get("Id", "").rsplit(".", 1)[0]] = (kv.get("ActiveState", "unknown"),
+                                                      up - since if since else None)
+    return states
 
 
 def lan_ip():
@@ -179,21 +245,9 @@ def lan_ip():
         return out[0] if out else "?"
 
 
-def tailscale_name():
-    try:
-        out = subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True, timeout=4).stdout
-        return (json.loads(out).get("Self", {}).get("DNSName") or "").rstrip(".")
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return ""
-
-
-def info_lines(base):
-    try:
-        ver = get_json(f"{base}/api/health", timeout=3).get("version", "?")
-    except (OSError, ValueError):
-        ver = "not answering"
-    ts = tailscale_name()
-    return [f"Hub {ver}", f"LAN {lan_ip()}:{hub_port()}", ts.split(".")[0] + " (Tailscale)" if ts else ""]
+def info_lines():
+    ts = addresses().get("tailscale0")
+    return [SERVER_NAME, f"LAN {lan_ip()}", f"Tailscale {ts}" if ts else ""]
 
 
 # --------------------------------------------------------------------- formatting
@@ -217,16 +271,6 @@ def pct(used, total):
 
 
 # --------------------------------------------------------------------- trends
-def fetch_trends(base, metric="temp"):
-    """{node_id: [(ts, value), ...]} for the last TREND_HOURS from the hub."""
-    try:
-        d = get_json(f"{base}/api/history?hours={TREND_HOURS}&metric={metric}", timeout=8)
-        return {k: [(float(t), float(v)) for t, v in pts] for k, pts in d.get("series", {}).items()}
-    except (OSError, ValueError) as e:
-        log("history:", e)
-        return {}
-
-
 def encode_trend(points, now=None):
     """Average into TREND_POINTS time buckets and encode for the TREND command.
     Returns (lo, hi, chars) or None when there is too little data."""
@@ -236,8 +280,8 @@ def encode_trend(points, now=None):
     sums = [0.0] * TREND_POINTS
     counts = [0] * TREND_POINTS
     for ts, v in points:
-        i = int((ts - start) / width)
-        if 0 <= i < TREND_POINTS:
+        i = min(int((ts - start) / width), TREND_POINTS - 1)
+        if i >= 0:
             sums[i] += v
             counts[i] += 1
     vals = [sums[i] / counts[i] if counts[i] else None for i in range(TREND_POINTS)]
@@ -253,190 +297,47 @@ def encode_trend(points, now=None):
 
 
 # --------------------------------------------------------------------- pages
-def build_pages(base):
-    """List of (title, value, unit, line1, line2, trend). trend is None or
-    (lo, hi, chars) from encode_trend(). Without a trend the value is drawn huge
-    and the lines centred (~22 chars); with one the value sits top-left, the
-    two lines top-right (keep them ~10 chars) and the chart fills the bottom."""
-    pages = []
-    try:
-        data = get_json(f"{base}/api/nodes")
-        health = get_json(f"{base}/api/health")
-    except (OSError, ValueError) as e:
-        p = local_pi()
-        pages.append(("HUB", "DOWN", "", "dashboard not answering", "systemctl status iothub", None))
-        pages.append(("PI", num(p["temp"]), "C",
-                      f"load {p['load'][0]:.2f}",
-                      f"RAM {pct(p['mem_used_mb'], p['mem_total_mb'])}"
-                      f"  disk {pct(p['disk_used_gb'], p['disk_total_gb'])}", None))
-        log("hub API:", e)
-        return pages
+def build_pages(stats, record=True):
+    """List of page dicts: server overview, CPU temperature and load trends,
+    network, then the services. Firmware before 2.4 ignores the layout extras
+    and draws title, value and the two lines."""
+    p = stats.sample(record)
+    ips = addresses()
+    ram = pct(p["mem_used"], p["mem_total"])
+    disk = pct(p["disk_used"], p["disk_total"])
+    states = unit_states([u for _, rows in SERVICE_PAGES for _, u in rows])
+    down = [name for _, rows in SERVICE_PAGES for name, u in rows if states.get(u, ("",))[0] != "active"]
+    total = sum(len(rows) for _, rows in SERVICE_PAGES)
 
-    nodes = data.get("nodes", [])
-    pi = next((n for n in nodes if n.get("is_pi")), None)
-    esp = [n for n in nodes if not n.get("is_pi")]
-    online = sum(1 for n in esp if n.get("status") == "online")
-    alerts = [a for a in data.get("alerts", []) if not a.get("ack")]
+    pages = [{"title": SERVER_NAME, "kind": "hub", "value": num(p["temp"]), "unit": "C",
+              "line1": "CPU temperature",
+              "line2": f"CPU {num(p['cpu'], '{:.0f}')}%  RAM {ram}  disk {disk}",
+              "kv": [("CPU", f"{num(p['cpu'], '{:.0f}')}%"), ("RAM", ram), ("Disk", disk),
+                     ("Load", f"{p['load'][0]:.2f}"), ("Uptime", dur(p["uptime"])),
+                     ("Services", f"{len(down)} DOWN" if down else f"all {total} up")]},
+             {"title": "CPU temp", "value": num(p["temp"]), "unit": "C",
+              "line1": f"load {p['load'][0]:.2f}", "line2": "", "trend": stats.trend(1)},
+             {"title": "CPU use", "value": num(p["cpu"], "{:.0f}"), "unit": "%",
+              "line1": "RAM", "line2": ram, "trend": stats.trend(2)},
+             {"title": "Storage", "kind": "hub", "value": disk, "unit": "", "line1": "SD card used",
+              "kv": [("Used", f"{p['disk_used'] / 1e9:.1f}G"), ("Free", f"{p['disk_free'] / 1e9:.0f}G"),
+                     ("Size", f"{p['disk_total'] / 1e9:.0f}G"), ("Swap", pct(p["swap_used"], p["swap_total"])),
+                     ("RAM used", f"{p['mem_used'] / 1048576:.1f} of {p['mem_total'] / 1048576:.1f} GB")]},
+             {"title": "Network", "value": ips.get("eth0") or lan_ip(), "unit": "",
+              "line1": f"Tailscale {ips.get('tailscale0', 'down')}",
+              "line2": f"Wi-Fi {ips.get('wlan0', 'down')}"}]
 
-    # 1. HUB overview
-    if alerts:
-        crit = sum(1 for a in alerts if a.get("level") == "crit")
-        value = f"{len(alerts)}"
-        unit = "alert" if len(alerts) == 1 else "alerts"
-        line2 = (alerts[0].get("title") or alerts[0].get("msg") or "")[:30]
-        title = "HUB  !" if crit else "HUB"
-    else:
-        value, unit, title = "OK", "", "HUB"
-        line2 = f"v{health.get('version', '?')}  up {dur(health.get('uptime_s'))}"
-    if not health.get("mqtt", data.get("mqtt")):
-        value, unit, line2 = "MQTT", "down", "broker not connected"
-    pages.append((title, value, unit, f"{online}/{len(esp)} nodes online", line2, None))
-    trends = fetch_trends(base)
-
-    # 2. one page per ESP32 node
-    room = MAX_PAGES - len(pages) - 1          # keep one slot for the PI page
-    for n in esp[:room]:
-        info = n.get("info") or {}
-        is_on = n.get("status") == "online"
-        hum = n.get("hum")
-        line1 = f"hum {hum:.0f}%RH" if hum is not None else (info.get("sensor") or "")
-        if is_on:
-            line2 = "online"
-        else:
-            ts = n.get("temp_ts")
-            line2 = f"OFF {dur(time.time() - ts)}" if ts else "OFFLINE"
-        pages.append(((n.get("label") or n.get("id") or "node").upper()[:16],
-                      num(n.get("temp")), "C", line1, line2, encode_trend(trends.get(n.get("id"), []))))
-    if len(esp) > room:
-        log(f"note: {len(esp) - room} node(s) not shown (max {MAX_PAGES} pages)")
-
-    # 3. the Pi itself (CPU temperature is the hub's "temp" for the pi node)
-    pinfo = (pi or {}).get("info") or {}
-    if pinfo:
-        load = (pinfo.get("load") or [0])[0]
-        trend = encode_trend(trends.get((pi or {}).get("id", "pi"), []))
-        if trend:
-            pages.append(("PI  CPU TEMP", num((pi or {}).get("temp")), "C",
-                          f"CPU {num(pinfo.get('cpu_pct'), '{:.0f}')}%",
-                          f"RAM {pct(pinfo.get('mem_used_mb'), pinfo.get('mem_total_mb'))}", trend))
-        else:
-            pages.append(("PI", num((pi or {}).get("temp")), "C",
-                          f"CPU {num(pinfo.get('cpu_pct'), '{:.0f}')}%  load {load:.2f}",
-                          f"RAM {pct(pinfo.get('mem_used_mb'), pinfo.get('mem_total_mb'))}"
-                          f"  disk {pct(pinfo.get('disk_used_gb'), pinfo.get('disk_total_gb'))}", None))
-    else:
-        p = local_pi()
-        pages.append(("PI", num(p["temp"]), "C", f"load {p['load'][0]:.2f}",
-                      f"RAM {pct(p['mem_used_mb'], p['mem_total_mb'])}"
-                      f"  disk {pct(p['disk_used_gb'], p['disk_total_gb'])}", None))
-    return pages
-
-
-# --------------------------------------------------------------------- pages for EinkHub 2.4+
-def chip_name(info):
-    if (info or {}).get("chip") == "esp8266" or str((info or {}).get("fw", "")).startswith("8266"):
-        return "ESP8266"
-    return "ESP32-S3"
-
-
-def fetch_today(base, metric="temp"):
-    """{node_id: (min, max)} for today, from /api/daily."""
-    try:
-        d = get_json(f"{base}/api/daily?days=1&metric={metric}", timeout=6)
-        return {k: (float(p[-1][1]), float(p[-1][3])) for k, p in d.get("series", {}).items() if p}
-    except (OSError, ValueError, IndexError, TypeError):
-        return {}
-
-
-def short_dur(s):
-    s = int(max(0, s or 0))
-    return f"{s // 86400}d" if s >= 86400 else f"{s // 3600}h" if s >= 3600 else f"{max(1, s // 60)} min"
-
-
-def build_pages_rich(base):
-    """Pages as dicts for firmware 2.4+: a Home page with every node, one page
-    per node (chip/sensor tag, today's range, alert banner, 24 h trend) and the
-    Pi hub page. Falls back to a HUB DOWN page when the hub does not answer."""
-    try:
-        data = get_json(f"{base}/api/nodes")
-        health = get_json(f"{base}/api/health")
-    except (OSError, ValueError) as e:
-        log("hub API:", e)
-        p = local_pi()
-        return [
-            {"title": "Hub down", "value": "DOWN", "unit": "", "line1": "dashboard not answering",
-             "line2": "systemctl status iothub"},
-            {"title": "Pi hub", "kind": "hub", "value": num(p["temp"]), "unit": "C", "line1": "CPU temperature",
-             "kv": [("Load", f"{p['load'][0]:.2f}"), ("RAM", pct(p["mem_used_mb"], p["mem_total_mb"])),
-                    ("SD card", pct(p["disk_used_gb"], p["disk_total_gb"])), ("Up", dur(p["uptime_s"]))]},
-        ]
-    nodes = data.get("nodes", [])
-    pi = next((n for n in nodes if n.get("is_pi")), None) or {}
-    esp = [n for n in nodes if not n.get("is_pi")]
-    alerts = [a for a in data.get("alerts", []) if not a.get("ack")]
-    by_node = {}
-    for a in alerts:
-        by_node.setdefault(a.get("node"), []).append(a)
-    trends, today = fetch_trends(base), fetch_today(base)
-    now = time.time()
-    online = sum(1 for n in esp if n.get("status") == "online")
-    label = lambda n: (n.get("label") or n.get("id") or "node")[:16]   # noqa: E731
-
-    # Home: alerting nodes first, then by name
-    order = sorted(esp, key=lambda n: (0 if by_node.get(n.get("id")) else 1, label(n).lower()))
-    rows = []
-    for n in order[:4]:
-        on = n.get("status") == "online"
-        place = n.get("place") or "indoor"
-        sub = f"{place}  {chip_name(n.get('info'))}" if on else (
-            f"offline {short_dur(now - n['temp_ts'])}" if n.get("temp_ts") else "offline")
-        rows.append((label(n), sub, num(n.get("temp")) if on else "--",
-                     num(n.get("hum"), "{:.0f}", "") if on else "", ("o" if on else "") + ("a" if by_node.get(n.get("id")) else "")))
-    pinfo = pi.get("info") or {}
-    if alerts:
-        a0 = sorted(alerts, key=lambda a: a.get("level") != "crit")[0]
-        foot = "! " + (a0.get("title") or a0.get("msg") or "problem")
-        if len(alerts) > 1:
-            foot += f" (+{len(alerts) - 1})"
-    elif not health.get("mqtt", data.get("mqtt")):
-        foot = "! MQTT broker not connected"
-    else:
-        foot = f"all normal  hub {health.get('version', '?')}"
-    home = {"title": "Home", "kind": "home", "value": time.strftime("%H:%M"), "unit": "", "rows": rows,
-            "kv": [("Pi hub", f"{num(pi.get('temp'), '{:.0f}')} C  CPU {num(pinfo.get('cpu_pct'), '{:.0f}')}%"),
-                   ("Nodes", f"{online} of {len(esp)} online")] if len(rows) <= 2 else [],
-            "foot": foot}
-    pages = [home]
-
-    for n in esp[:MAX_PAGES - 2]:
-        info = n.get("info") or {}
-        on = n.get("status") == "online"
-        nid = n.get("id")
-        rng = today.get(nid)
-        tag2 = f"today {rng[0]:.1f} - {rng[1]:.1f} C" if rng else ("waiting for data" if on else "")
-        if not on:
-            tag2 = f"offline {short_dur(now - n['temp_ts'])}" if n.get("temp_ts") else "offline"
-        page = {"title": label(n), "value": num(n.get("temp")), "unit": "C",
-                "line1": num(n.get("hum"), "{:.0f}", ""), "line2": "",
-                "trend": encode_trend(trends.get(nid, [])),
-                "tag": f"{chip_name(info)} {(info.get('sensor') or 'sensor').upper()}"[:19], "tag2": tag2}
-        na = by_node.get(nid)
-        if na:
-            a = sorted(na, key=lambda a: a.get("level") != "crit")[0]
-            page["banner"] = "! " + (a.get("title") or a.get("msg") or "problem")
-            page["bannerR"] = short_dur(now - (a.get("since") or now))
-        elif not on:
-            page["banner"] = "! Offline"
-            page["bannerR"] = short_dur(now - n["temp_ts"]) if n.get("temp_ts") else ""
-        pages.append(page)
-
-    pages.append({"title": "Pi hub", "kind": "hub", "value": num(pi.get("temp")), "unit": "C", "line1": "CPU temperature",
-                  "kv": [("CPU", f"{num(pinfo.get('cpu_pct'), '{:.0f}')}%"),
-                         ("RAM", pct(pinfo.get("mem_used_mb"), pinfo.get("mem_total_mb"))),
-                         ("SD card", pct(pinfo.get("disk_used_gb"), pinfo.get("disk_total_gb"))),
-                         ("Up", dur(pinfo.get("uptime_s") or health.get("uptime_s"))),
-                         ("Readings", f"{pinfo['readings']:,}" if isinstance(pinfo.get("readings"), int) else "--"),
-                         (f"Hub {health.get('version', '?')}", lan_ip())]})
+    for title, units in SERVICE_PAGES:
+        rows, bad = [], 0
+        for name, unit in units:
+            state, age = states.get(unit, ("unknown", None))
+            ok = state == "active"
+            bad += not ok
+            sub = ("running" if ok else state) + (f"  {dur(age)}" if age is not None else "")
+            rows.append((name, sub, "", "", "o" if ok else "a"))
+        pages.append({"title": title, "kind": "home", "value": time.strftime("%H:%M"), "unit": "", "rows": rows,
+                      "line1": f"{len(units) - bad} of {len(units)} running",
+                      "foot": f"! {bad} not running" if bad else "all running"})
     return pages
 
 
@@ -667,19 +568,18 @@ class Display:
     def send_info(self, lines):
         self.cmd("INFO|" + "|".join(clean(l, 39) for l in lines))
 
-    def send_pages(self, pages):
-        """pages: tuples (title, value, unit, line1, line2, trend) for any firmware,
-        or dicts from build_pages_rich() for 2.4+."""
+    def send_pages(self, pages, rich=True):
+        """pages: dicts from build_pages(). rich=False (firmware before 2.4)
+        leaves out the layout commands."""
         self.cmd("HELLO")
         for i, pg in enumerate(pages[:MAX_PAGES]):
-            if not isinstance(pg, dict):
-                title, value, unit, l1, l2, trend = pg
-                pg = {"title": title, "value": value, "unit": unit, "line1": l1, "line2": l2, "trend": trend}
             g = lambda k, n: clean(pg.get(k) or "", n)   # noqa: E731
             self.cmd("|".join(["PAGE", str(i), g("title", 19), g("value", 19), g("unit", 9), g("line1", 31), g("line2", 31)]))
             if pg.get("trend"):
                 lo, hi, chars = pg["trend"]
                 self.cmd(f"TREND|{i}|{lo}|{hi}|{TREND_HOURS}h|{chars}")
+            if not rich:
+                continue
             if pg.get("kind"):
                 self.cmd(f"KIND|{i}|{pg['kind']}")
             if pg.get("tag"):
@@ -699,8 +599,9 @@ class Display:
 
 # --------------------------------------------------------------------- the service
 class Service:
-    def __init__(self, a, base):
-        self.a, self.base = a, base
+    def __init__(self, a):
+        self.a = a
+        self.stats = Stats()
         self.disp = None
         self.settings = load_settings()
         self.status = read_json(STATUS_FILE, {})
@@ -839,7 +740,7 @@ class Service:
         port = self.a.port or find_port()
         self.disp = Display(port, self.on_event, verbose=self.a.verbose)
         self.disp.open()
-        log(f"display on {port}, hub at {self.base}")
+        log(f"display on {port}")
         ver, _ = self.disp.version()
         self.v2 = ver is not None
         self._ver_checked = time.time()
@@ -862,12 +763,11 @@ class Service:
         self.need_full = self.need_pages = False   # a BOOT seen mid-send sets them again
         if full and self.v2:
             self.disp.send_settings(self.settings)
-            self.disp.send_info(info_lines(self.base))
+            self.disp.send_info(info_lines())
         rich = fw_at_least(self.status.get("firmware"), 2, 4)
-        pages = build_pages_rich(self.base) if rich else build_pages(self.base)
-        self.disp.send_pages(pages)
-        self.write_status(last_update=time.time(),
-                          pages=[(p["title"] if isinstance(p, dict) else p[0]) for p in pages[:MAX_PAGES]])
+        pages = build_pages(self.stats)
+        self.disp.send_pages(pages, rich)
+        self.write_status(last_update=time.time(), pages=[p["title"] for p in pages[:MAX_PAGES]])
 
     def run(self):
         next_push = 0
@@ -906,14 +806,12 @@ class Service:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", help="serial port (default: the ST-LINK port, else /dev/ttyACM0)")
-    ap.add_argument("--hub", help="hub base URL (default: http://127.0.0.1:<DASH_PORT>)")
     ap.add_argument("--interval", type=float, default=30, help="seconds between updates")
     ap.add_argument("--dry-run", action="store_true", help="print the pages instead of sending")
     ap.add_argument("--flash", metavar="FILE.bin", help="flash this firmware and exit")
     ap.add_argument("--check", metavar="FILE.bin", help="only check that a .bin looks right")
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args()
-    base = (a.hub or f"http://127.0.0.1:{hub_port()}").rstrip("/")
 
     if a.check:
         try:
@@ -928,17 +826,13 @@ def main():
             sys.exit(f"flash failed: {e}")
         return
     if a.dry_run:
-        for p in build_pages_rich(base):
-            print(json.dumps(p, default=str))
-        print("--- older firmware (1.x - 2.3) gets:")
-        for p in build_pages(base):
-            t = p[5]
-            print(" | ".join(map(str, p[:5])), f"| trend {t[0]}..{t[1]} {t[2]}" if t else "| no trend")
-        print("About:", " / ".join(l for l in info_lines(base) if l))
+        for p in build_pages(Stats(), record=False):
+            print(json.dumps(p))
+        print("About:", " / ".join(l for l in info_lines() if l))
         print("Settings:", load_settings())
         return
 
-    Service(a, base).run()
+    Service(a).run()
 
 
 if __name__ == "__main__":

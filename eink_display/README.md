@@ -11,12 +11,14 @@ the first setup you never need a laptop for it.
 
 ## Pages
 
-- **Home**: every node on one screen: name, place and board, temperature and humidity (%RH). The node
-  with an open alert is shown inverted, and the bottom line says what's wrong.
-- **One page per node**: big temperature and humidity in %RH, a chip/sensor tag (for example
-  "ESP8266 DHT11"), today's low and high, and the 24-hour trend. If that node has an alert, a black
-  banner under the title says what it is and for how long.
-- **Pi hub**: CPU temperature, CPU, memory, SD card, uptime, readings stored and the hub's address.
+The display shows the Pi as a server (not the IoT nodes):
+
+- **Overview**: CPU temperature, CPU, RAM, disk, load, uptime and how many services are up.
+- **CPU temp** and **CPU use**: current value and 24-hour trend (starts filling after about 40 minutes).
+- **Storage**: SD card, swap and RAM.
+- **Network**: LAN, Tailscale and Wi-Fi addresses.
+- **Web apps**, **Back end**, **Tailscale**: whether each service is running; a stopped one is shown
+  inverted. The list is `SERVICE_PAGES` in `pi/hub_display.py`.
 
 ## The blue button
 
