@@ -17,6 +17,10 @@ fi
 
 sudo install -m 755 ota-push /usr/local/bin/ota-push
 
+# on a Pi where iothub-firmware runs in a container, writing a service file here would silently replace it
+if [[ -f /etc/containers/systemd/iothub-firmware.container ]]; then
+  echo "iothub-firmware runs in a container: keeping that service"
+else
 sudo tee /etc/systemd/system/iothub-firmware.service >/dev/null <<EOF
 [Unit]
 Description=IoT hub firmware server for ESP32 OTA
@@ -30,9 +34,11 @@ Restart=always
 [Install]
 WantedBy=multi-user.target
 EOF
+fi
 
 sudo systemctl daemon-reload
-sudo systemctl enable --now iothub-firmware
+if [[ -f /etc/containers/systemd/iothub-firmware.container ]]; then sudo systemctl start iothub-firmware
+else sudo systemctl enable --now iothub-firmware; fi
 sleep 1
 systemctl is-active iothub-firmware >/dev/null && echo "Firmware server running on port 8000"
 

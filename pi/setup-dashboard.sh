@@ -23,6 +23,10 @@ if [[ ! -f $DASH ]]; then
   printf 'DASH_PASSWORD=%q\nDASH_PORT=8080\n' "$pw" > "$DASH"; chmod 600 "$DASH"
 fi
 
+# on a Pi where iothub runs in a container, writing a service file here would silently replace it
+if [[ -f /etc/containers/systemd/iothub.container ]]; then
+  echo "iothub runs in a container: keeping that service"
+else
 sudo tee /etc/systemd/system/iothub.service >/dev/null <<EOF
 [Unit]
 Description=IoT hub bridge and dashboard
@@ -38,9 +42,11 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 EOF
+fi
 
 sudo systemctl daemon-reload
-sudo systemctl enable iothub >/dev/null 2>&1
+# a container service is generated and starts at boot by itself; "enable" would fail on it
+[[ -f /etc/containers/systemd/iothub.container ]] || sudo systemctl enable iothub >/dev/null 2>&1
 sudo systemctl restart iothub
 sleep 3
 if systemctl is-active --quiet iothub; then
