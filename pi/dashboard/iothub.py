@@ -54,7 +54,7 @@ DATA_DIR = os.path.join(HOME, "iothub-data")
 DB_PATH = os.path.join(DATA_DIR, "readings.db")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
-HUB_VERSION = "2.25"
+HUB_VERSION = "2.26"
 PI_ID = "pi"
 PI_EVERY_S = 10
 ID_RE = re.compile(r"^[a-z0-9_-]{1,24}$")
@@ -5309,7 +5309,8 @@ def api_weather():
     now = time.time()
     hours = arg_num("hours", 24, 1, 24 * 14)
     rows = weather_rows(now - hours * 3600, now + 48 * 3600) if WX_ENABLED else []
-    return jsonify({"enabled": WX_ENABLED, "place": WX_PLACE or None, **wx_state,
+    lat = float(WX_LAT) if WX_ENABLED else None
+    return jsonify({"enabled": WX_ENABLED, "place": WX_PLACE or None, "lat": round(lat, 1) if lat is not None else None, **wx_state,
                     "hourly": [{"ts": r[0], "temp": r[1], "hum": r[2], "precip": r[4], "prob": r[5], "code": r[6],
                                 "desc": WMO.get(r[6], "")} for r in rows],
                     "insights": live_insights()})
