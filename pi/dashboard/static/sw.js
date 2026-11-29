@@ -1,7 +1,7 @@
 // IoT Hub service worker: makes the dashboard installable and lets it open with no connection.
 // The page always tries the hub first; the saved copy is only used when the hub can't be reached.
 // Live data (/api/...) is never cached, so numbers are never shown out of date without warning.
-const CACHE = 'iothub-v3.0.3';
+const CACHE = 'iothub-v3.0.4';
 const SHELL = ['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/badge-72.png', '/qrcode.js'];
 
 self.addEventListener('install', e => {

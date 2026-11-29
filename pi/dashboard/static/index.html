@@ -282,7 +282,7 @@ body:not(.v-overview) .topline { margin-bottom: 4px; min-height: 18px; }
 .stg .n { font-size: 11.5px; letter-spacing: .7px; text-transform: uppercase; font-weight: 600; color: var(--ink-3); }
 .stg b { display: block; font-size: 17px; margin: 2px 0 1px; } .st .live { font-size: 12.5px; color: var(--accent); font-weight: 500; }
 .stg p { margin: 8px 0 0; font-size: 13px; color: var(--ink-2); line-height: 1.45; }
-.trace { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.trace { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .tr { padding-right: 12px; opacity: .25; transition: opacity .5s ease; }
 .tr.on { opacity: 1; }
 .tr .t { font: 600 13px ui-monospace, "SF Mono", Menlo, monospace; } .tr .t small { color: var(--ink-3); font-weight: 400; }
@@ -333,8 +333,6 @@ body:not(.v-overview) .topline { margin-bottom: 4px; min-height: 18px; }
 .chart-label { font-size: 13px; font-weight: 500; color: var(--ink-2); margin: 0 0 2px; }
 .report-form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .report-form input { flex: 1; min-width: 200px; }
-.disp-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 14px; }
-.disp-ctl label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-3); }
 .chart canvas { width: 100%; height: 100%; display: block; }
 .tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--rule-2); border-radius: 8px;
        padding: 7px 10px; font-size: 12.5px; box-shadow: 0 6px 18px rgba(15, 26, 36, .14); display: none; white-space: nowrap; z-index: 2; }
@@ -1402,7 +1400,7 @@ body.guest .more-nav a.admin-only { display: none; }
         <span class="pill" id="abPill"><i></i>Checking…</span></div>
       <div class="ab-hero">
         <div class="panel"><div class="ph"><h2>In one sentence</h2></div>
-          <p>Small Wi-Fi boards read temperature and humidity every few seconds and send them to a Raspberry Pi. The Pi stores everything, spots problems and patterns, and shows it here, on an e-ink screen and on your phone.</p>
+          <p>Small Wi-Fi boards read temperature and humidity every few seconds and send them to a Raspberry Pi. The Pi stores everything, spots problems and patterns, and shows it here and on your phone.</p>
           <p>Nothing depends on the cloud: if the internet goes down, the whole system keeps working at home.</p></div>
         <div class="kpis" id="abKpis"></div>
       </div>
@@ -1419,17 +1417,8 @@ body.guest .more-nav a.admin-only { display: none; }
       <nav class="sys-tabs" aria-label="System"><a href="#alerts">Activity</a><a href="#power">Interruptions</a><a href="#hub" aria-current="page">Hub</a><a href="#settings">Settings</a></nav>
       <div class="pg-head"><div><h2>Hub</h2><p>The Raspberry Pi and what it runs.</p></div><span class="pill" id="phHub"><i></i><span>…</span></span></div>
       <div class="tiles hub-kpis" id="hubKpis"></div>
-      <div class="two hub-cols">
+      <div class="hub-cols">
         <div class="panel"><div class="ph"><h2>Connections</h2></div><div class="integ" id="integ"></div></div>
-        <div class="panel" id="dispPanel"><div class="ph"><h2>E-ink display</h2><span id="dispChip"></span>
-          <p>The NUCLEO board and e-ink screen on the Pi's USB. On the board: tap the blue button for the next page, double-tap for the previous one, hold it for the menu.</p></div>
-        <dl class="kv" id="dispKv"></dl>
-        <div class="disp-ctl admin-only" id="dispCtl" hidden>
-          <label>Auto-cycle <select class="btn" id="dispCycle"><option value="0">Off</option><option value="30">30 s</option><option value="60">1 min</option><option value="300">5 min</option></select></label>
-          <label>Colours <select class="btn" id="dispInvert"><option value="0">Normal</option><option value="1">Inverted</option></select></label>
-          <button class="btn" type="button" id="dispRefresh">Refresh now</button>
-        </div>
-      </div>
       </div>
       <details class="more-sec"><summary>System details, storage, background jobs, email reports and alert rules</summary>
       <div class="two">
@@ -2345,7 +2334,6 @@ function renderChips() {
   if (open.length) chips.push([open.some(a => a.level === 'crit') ? 'crit' : 'warn', 'bell', `${open.length} alert${open.length > 1 ? 's' : ''}`, admin ? '#alerts' : null]);
   const p = rain.d?.enabled ? rain.d.outlook?.p : null;
   if (p != null) chips.push([p >= .5 ? 'info' : '', 'rain', `Rain ${Math.round(p * 100)}% · next 2 h`, '#forecast']);
-  if (disp.d?.installed && disp.d.state === 'connected') chips.push(['', 'screen', 'E-ink screen on', admin ? '#hub' : '#about']);
   const pi = S.nodes.find(n => n.is_pi);
   if (admin && pi?.temp != null) chips.push([pi.temp >= 70 ? 'crit' : pi.temp >= 60 ? 'warn' : '', 'chip', `Pi ${pi.temp.toFixed(0)}° · CPU ${Math.round(pi.info?.cpu_pct ?? 0)}%`, '#hub']);
   const html = chips.map(([c, ic, t, href]) => {
@@ -3583,7 +3571,6 @@ function renderHub() {
     .filter(r => r[1]).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
 }
 async function loadHub() {
-  loadDisplay();
   renderHub();
   try {
     S.cfg = await api('/api/config');
@@ -3608,40 +3595,6 @@ async function loadHub() {
       <td class="small muted">${esc(t.last_error || '')}</td></tr>`).join('');
   } catch { /* keep */ }
 }
-
-/* ---- e-ink display (hub_display.py service) ---- */
-const disp = { d: null, poll: null, busy: false };
-async function loadDisplay() {
-  let d;
-  try { d = await api('/api/display'); } catch { return; }
-  disp.d = d; renderDisplay();
-  clearTimeout(disp.poll);
-  if (d.flashing || d.request_pending) disp.poll = setTimeout(loadDisplay, 1500);
-}
-function renderDisplay() {
-  const d = disp.d || {}, st = d.state || 'unknown', s = d.settings || {};
-  const chip = !d.installed ? ['info', 'Not installed'] : d.flashing ? ['warn', 'Being updated'] : st === 'connected' ? ['ok', 'Connected']
-    : st === 'service stopped' ? ['crit', 'Service stopped'] : ['warn', 'Board not found'];
-  $('#dispChip').innerHTML = `<span class="sev ${chip[0]}">${chip[1]}</span>`;
-  $('#dispKv').innerHTML = (!d.installed ? [['Status', 'Not set up. Run setup-display.sh on the Pi.']] : [
-      ['Firmware', d.firmware ? `EinkHub ${esc(d.firmware)}` : null],
-      ['Pages', d.pages?.length ? esc(d.pages.join(', ')) : null],
-      ['Last update', d.last_update ? ago(d.last_update) : null],
-      ['Settings', d.firmware === '1.x' ? null : `auto-cycle ${s.cycle ? (s.cycle < 60 ? s.cycle + ' s' : s.cycle / 60 + ' min') : 'off'}, ${s.invert ? 'inverted' : 'normal'} colours`],
-      ['Problem', d.error && st !== 'connected' ? `<span style="color:var(--crit)">${esc(d.error)}</span>` : null]])
-    .filter(r => r[1]).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
-  $('#dispCtl').hidden = !d.installed || d.firmware === '1.x';
-  if (!disp.busy) { $('#dispCycle').value = String(s.cycle || 0); $('#dispInvert').value = s.invert ? '1' : '0'; }
-  $$('#dispPanel button, #dispPanel select').forEach(el => { el.disabled = !!d.flashing; });
-}
-async function dispSet(k, v) {
-  disp.busy = true;
-  if (await act('/api/display/settings', { [k]: +v }, 'Sent to the display')) setTimeout(loadDisplay, 2500);
-  disp.busy = false;
-}
-$('#dispCycle').onchange = e => dispSet('cycle', e.target.value);
-$('#dispInvert').onchange = e => dispSet('invert', e.target.value);
-$('#dispRefresh').onclick = () => act('/api/display/refresh', {}, 'New pages on their way');
 
 /* ================= page headers: one status pill per page ================= */
 function setPill(id, cls, text) {
@@ -3688,11 +3641,11 @@ const AB_ICON = {
   out: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="13" height="10" rx="1.5"/><rect x="15" y="9" width="6" height="11" rx="1.5"/><path d="M7 18h6"/></svg>',
 };
 const about = {
-  health: null, disp: null, intr: null, lastTs: 0, built: false, timers: [],
+  health: null, intr: null, lastTs: 0, built: false, timers: [],
   async load() {
-    const [h, dp, it] = await Promise.all([
-      api('/api/health').catch(() => null), api('/api/display').catch(() => null), api('/api/interruptions?days=30', { timeout: 15000 }).catch(() => null)]);
-    this.health = h; this.disp = dp; this.intr = it;
+    const [h, it] = await Promise.all([
+      api('/api/health').catch(() => null), api('/api/interruptions?days=30', { timeout: 15000 }).catch(() => null)]);
+    this.health = h; this.intr = it;
     guard('about', () => this.render());
   },
   stages() {
@@ -3702,7 +3655,6 @@ const about = {
     const chips = [...new Set(esp.map(n => chipOf(n.info)).filter(Boolean))];
     const newest = Math.max(0, ...esp.map(n => n.temp_ts || 0));
     const outs = ['web'];
-    if (this.disp?.installed && this.disp.state === 'connected') outs.push('e-ink');
     if ((d.notify?.channels || []).length || d.push?.devices) outs.push('phone');
     if (d.email?.enabled) outs.push('email');
     if (d.google?.linked) outs.push('Google Home');
@@ -3712,7 +3664,7 @@ const about = {
       { k: 'nodes', n: 'Nodes', b: `${esp.filter(n => n.status === 'online').length} of ${esp.length} online`, live: chips.join(' · ') || '–', p: 'ESP32-S3 outdoors, ESP8266 indoors. Read the sensor, keep readings in flash when the hub is away, update over Wi-Fi.', s: st(esp.every(n => n.status === 'online') && esp.length, esp.some(n => n.status === 'online')) },
       { k: 'mqtt', n: 'Transport', b: q.msgs_in_1min != null ? `${(+q.msgs_in_1min).toFixed(0)} msgs / min` : d.mqtt ? 'connected' : 'down', live: newest ? `last message ${ago(newest)}` : 'Wi-Fi · MQTT', p: 'Mosquitto broker with a password; boards find the Pi on their own.', s: st(d.mqtt) },
       { k: 'hub', n: 'Hub', b: (d.storage?.error ? 'Storage problem' : 'Storing'), live: `${i.readings != null ? i.readings.toLocaleString() + ' readings' : 'Pi'} · up ${dur(i.uptime_s) || '–'}`, p: 'Saves readings, checks limits, and learns rain from the humidity pattern and your own reports.', s: st(!d.storage?.error && (this.health?.ok ?? true), true) },
-      { k: 'out', n: 'Outputs', b: `${outs.length} active`, live: outs.join(' · '), p: 'This dashboard, a one-button e-ink screen, push alerts, daily reports, Google Home.', s: '' },
+      { k: 'out', n: 'Outputs', b: `${outs.length} active`, live: outs.join(' · '), p: 'This dashboard, push alerts, daily reports, Google Home.', s: '' },
     ];
   },
   render() {
@@ -3746,17 +3698,15 @@ const about = {
   renderTrace(newest) {
     const esp = espNodes(), n = esp.find(x => x.temp_ts === newest);
     if (!n) { $('#abTrace').innerHTML = '<p class="empty">Waiting for a reading.</p>'; return; }
-    const seen = S.lastOk / 1000 + clockSkew, st = S.d?.storage || {}, dp = this.disp || {};
+    const seen = S.lastOk / 1000 + clockSkew, st = S.d?.storage || {};
     const plus = s => s < 1 ? `+ ${Math.max(1, Math.round(s * 1000))} ms` : s < 120 ? `+ ${s.toFixed(s < 10 ? 1 : 0)} s` : `+ ${Math.round(s / 60)} min`;
     const flushAt = (st.last_flush || 0) >= newest ? st.last_flush : (st.last_flush || newest) + (st.flush_s || 60);
-    const einkAt = dp.last_update && dp.last_update >= newest ? dp.last_update : null;
     const clock = new Date(newest * 1000), hh = clock.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
     const steps = [
       [`${hh}<small>.${String(Math.round((newest % 1) * 1000)).padStart(3, '0')}</small>`, `${esc(chipOf(n.info) || 'Node')} reading arrives`, `${esc(lbl(n))} · ${num(n.temp)} °C${n.hum != null ? ` · ${num(n.hum, 0)} %RH` : ''}`],
       ['+ 0 ms', 'Checked against alert rules', 'limits, sensor and offline checks'],
       [plus(Math.max(0, seen - newest)), 'On this page', 'live update'],
       [flushAt > now() ? `in ${Math.max(1, Math.round(flushAt - now()))} s` : plus(flushAt - newest), 'Saved to the SD card', `batched every ${Math.round((st.flush_s || 60) / 60)} min to spare the card`],
-      [einkAt ? plus(einkAt - newest) : dp.installed ? 'next update' : '–', 'On the e-ink screen', dp.installed ? 'updates every 30 s, full refresh on page change' : 'not installed'],
     ];
     const box = $('#abTrace'), fresh = newest !== this.lastTs;
     if (!fresh && box.children.length === steps.length) {
@@ -3779,9 +3729,9 @@ const about = {
     const tags = a => a.map(x => `<span class="chip">${esc(x)}</span>`).join('');
     const rows = [
       ['Sensors', sensors.length ? sensors : ['AM2305B', 'DHT11']],
-      ['Boards', [...(chips.length ? chips : ['ESP32-S3', 'ESP8266']), ...(this.disp?.installed ? ['STM32U5 + 2.7″ e-ink'] : [])]],
+      ['Boards', [...(chips.length ? chips : ['ESP32-S3', 'ESP8266'])]],
       ['Firmware', ['Arduino C++', 'updates over Wi-Fi from the hub', 'chip-checked before flashing']],
-      ['Protocol', ['MQTT', 'mDNS discovery', ...(this.disp?.installed ? ['USB serial (e-ink)'] : [])]],
+      ['Protocol', ['MQTT', 'mDNS discovery']],
       ['Hub', ['Raspberry Pi', 'Python · Flask', 'Mosquitto', 'SQLite']],
       ['Learning', ['rain from humidity rise', 'your reports in plain words', 'weighted 3× when confirmed']],
       ['Outputs', ['Web app (installable)', 'Web Push', 'ntfy · Telegram', 'Email', 'Google Home']],

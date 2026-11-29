@@ -54,7 +54,7 @@ DATA_DIR = os.path.join(HOME, "iothub-data")
 DB_PATH = os.path.join(DATA_DIR, "readings.db")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
-HUB_VERSION = "3.0.3"
+HUB_VERSION = "3.0.4"
 PI_ID = "pi"
 PI_EVERY_S = 10
 ID_RE = re.compile(r"^[a-z0-9_-]{1,24}$")
@@ -5620,80 +5620,6 @@ def api_forget(nid):
         nodes.pop(nid, None)
     return jsonify(ok=True)
 
-
-
-# ---------------------------------------------------------------- e-ink display
-# The display service (hub_display.py, iothub-display.service) owns the serial
-# port and the ST-LINK. The hub only reads its status file and hands it
-# requests through display.request, the same way the speaker works.
-DISPLAY_STATUS = os.path.join(DATA_DIR, "display.json")
-DISPLAY_REQUEST = os.path.join(DATA_DIR, "display.request")
-
-
-def display_status():
-    try:
-        with open(DISPLAY_STATUS) as f:
-            d = json.load(f)
-    except (OSError, ValueError):
-        return {"installed": False}
-    d["installed"] = True
-    d["age_s"] = round(time.time() - float(d.get("updated") or 0))
-    # the service rewrites the file at least every update interval; a stale
-    # file means it is stopped
-    if d["age_s"] > 180 and not d.get("flashing"):
-        d["state"] = "service stopped"
-    d["request_pending"] = os.path.exists(DISPLAY_REQUEST)
-    # firmware updates are done on the Pi (iothub display flash), not from the web page
-    for k in ("flash_log", "flash_file", "flash_started", "flash_result", "bundled", "joystick", "motion"):
-        d.pop(k, None)
-    return d
-
-
-def display_request(obj):
-    if os.path.exists(DISPLAY_REQUEST):
-        return jsonify(error="The display is still busy with the last request - try again in a few seconds"), 409
-    st = display_status()
-    if not st.get("installed"):
-        return jsonify(error="The display service is not installed. Run setup-display.sh on the Pi."), 400
-    if st.get("flashing"):
-        return jsonify(error="The display is being updated on the Pi - try again in a minute"), 409
-    tmp = DISPLAY_REQUEST + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(obj, f)
-    os.replace(tmp, DISPLAY_REQUEST)
-    return jsonify(ok=True)
-
-
-@app.get("/api/display")
-def api_display():
-    d = display_status()
-    if g.role != "admin":
-        d.pop("port", None)
-    return jsonify(d)
-
-
-@app.post("/api/display/refresh")
-def api_display_refresh():
-    return display_request({"action": "refresh"})
-
-
-@app.post("/api/display/settings")
-def api_display_settings():
-    body = request.get_json(silent=True) or {}
-    out = {"action": "settings"}
-    try:
-        if "cycle" in body:
-            c = int(body["cycle"])
-            if c not in (0, 30, 60, 300):
-                return jsonify(error="Auto-cycle must be off, 30 s, 1 min or 5 min"), 400
-            out["cycle"] = c
-        if "invert" in body:
-            out["invert"] = 1 if body["invert"] else 0
-    except (TypeError, ValueError):
-        return jsonify(error="bad setting"), 400
-    if len(out) == 1:
-        return jsonify(error="nothing to change"), 400
-    return display_request(out)
 
 
 workers, workers_restarts, workers_errors = {}, {}, {}
