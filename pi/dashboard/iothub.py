@@ -54,7 +54,7 @@ DATA_DIR = os.path.join(HOME, "iothub-data")
 DB_PATH = os.path.join(DATA_DIR, "readings.db")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
-HUB_VERSION = "2.26"
+HUB_VERSION = "3.0"
 PI_ID = "pi"
 PI_EVERY_S = 10
 ID_RE = re.compile(r"^[a-z0-9_-]{1,24}$")
@@ -4668,6 +4668,8 @@ with db_lock:
     db.execute("CREATE TABLE IF NOT EXISTS temp_preds (day TEXT, node TEXT, kind TEXT, pred REAL, base REAL, made REAL, "
                "PRIMARY KEY (day, node, kind))")
     db.execute("CREATE TABLE IF NOT EXISTS disk_hist (day TEXT PRIMARY KEY, used REAL, total REAL)")
+    # 3.0: what was actually shown (temp_preds keeps the sensor model's own call, which the mix learns from)
+    db.execute("CREATE TABLE IF NOT EXISTS temp_final (day TEXT, node TEXT, kind TEXT, final REAL, made REAL, PRIMARY KEY (day, node, kind))")
     db.commit()
 _outl = {"at": 0, "data": None}
 
@@ -4795,6 +4797,7 @@ def _outdoor_outlook(nid, now):
     daytime = [p for p in tday if 9 <= time.localtime(p["ts"]).tm_hour < 18]
     out = {"node": nid, "name": node_name(nid), "where": _where(nid), "place": "outdoor", "learned_hours": off["hours"],
            "series": [[p["ts"], p["pred"], p["fc"], p["lo80"], p["hi80"]] for p in series if p["ts"] <= now + 24 * 3600],
+           "hum_series": [[p["ts"], p["hum"]] for p in series if p["ts"] <= now + 24 * 3600 and p["hum"] is not None],
            "nowcast": round(err, 1)}
     if night:
         lo = min(night, key=lambda p: p["pred"])
@@ -4849,6 +4852,151 @@ def _indoor_outlook(nid, now):
                          "base_lo": last[1], "base_hi": last[2], "follows": round(b_hi, 2)}}
 
 
+# ---- 3.0: the call for tomorrow is a mix of three guesses, weighted by how right each has been lately
+#   model  the sensor model above          base  the online forecast (outdoor) or the day before (indoor)
+#   today  what this spot reached on the day the call is made
+# Weights favour recent days (half-life 4 days) and fall steeply with error; half of the typical leftover
+# bias is then corrected. The settings were chosen on one half of the saved calls and checked on the other.
+MIX_WINDOW, MIX_HALF, MIX_POWER, MIX_BIAS, MIX_MIN_DAYS = 21, 4.0, 4, 0.5, 5
+_six_cache = {}
+
+
+def _day_before(day):
+    return day_of(day_bounds(day)[0] - 3600)
+
+
+def _by_six(nid, day, now):
+    """(low, high) of one day using only readings before 6 pm, which is when the evening call is made."""
+    key = (nid, day)
+    if key in _six_cache:
+        return _six_cache[key]
+    t0, _t1 = day_bounds(day)
+    end = min(t0 + 18 * 3600, now)
+    with db_lock:
+        lo, hi, n = db.execute("SELECT MIN(value), MAX(value), COUNT(*) FROM readings WHERE node = ? AND metric = 'temp' "
+                               "AND ts >= ? AND ts < ?", (nid, t0, end)).fetchone()
+        if n <= 3000:  # raw readings gone, or a slow reporting interval: the daily summary has the day
+            row = db.execute("SELECT min, max FROM daily WHERE node = ? AND metric = 'temp' AND day = ?", (nid, day)).fetchone()
+            lo, hi = row if row else (lo, hi)
+    res = None if lo is None else (lo, hi)
+    if now > t0 + 18 * 3600:
+        if len(_six_cache) > 600:
+            _six_cache.clear()
+        _six_cache[key] = res
+    return res
+
+
+def _mix_history(nid, kind, before, now, limit=60):
+    """Past evening calls next to what happened, oldest first."""
+    with db_lock:
+        rows = db.execute("SELECT p.day, p.pred, p.base, d.min, d.max FROM temp_preds p JOIN daily d ON d.day = p.day "
+                          "AND d.node = p.node AND d.metric = 'temp' WHERE p.node = ? AND p.kind = ? AND p.day < ? "
+                          "AND p.day < ? ORDER BY p.day DESC LIMIT ?", (nid, kind, before, day_of(now), limit)).fetchall()
+    i = 0 if kind == "lo" else 1
+    out = []
+    for day, pred, base, lo, hi in reversed(rows):
+        t = _by_six(nid, _day_before(day), now)
+        out.append({"day": day, "model": pred, "base": base, "today": t[i] if t else None, "real": (lo, hi)[i]})
+    return out
+
+
+def _weighted_median(values, weights):
+    half, acc = sum(weights) / 2, 0.0
+    for v, w in sorted(zip(values, weights)):
+        acc += w
+        if acc >= half:
+            return v
+    return 0.0
+
+
+def _mix(past, row):
+    """(prediction, weight of each guess) for `row`, learned only from `past`."""
+    past = past[-MIX_WINDOW:]
+    age = [0.5 ** ((len(past) - 1 - i) / MIX_HALF) for i in range(len(past))]
+    weights = {}
+    for s in ("model", "base", "today"):
+        if row[s] is None:
+            continue
+        errs = [(abs(r[s] - r["real"]), w) for r, w in zip(past, age) if r[s] is not None]
+        mae = (sum(e * w for e, w in errs) + 1.5) / (sum(w for _e, w in errs) + 1.5)  # starts near 1 degree
+        weights[s] = mae ** -MIX_POWER
+    total = sum(weights.values())
+
+    def blend(r):
+        return sum(w * (r[s] if r[s] is not None else r["model"]) for s, w in weights.items()) / total
+
+    y = blend(row)
+    if past:
+        y += MIX_BIAS * _weighted_median([r["real"] - blend(r) for r in past], age) * min(1.0, len(past) / 5)
+    return y, {s: w / total for s, w in weights.items()}
+
+
+def _mixed_call(nid, kind, day, model, base, now):
+    past = _mix_history(nid, kind, day, now)
+    if len(past) < MIX_MIN_DAYS or model is None:
+        return None
+    before = _day_before(day)
+    early = kind == "hi" and before == day_of(now) and time.localtime(now).tm_hour < 16
+    if early:
+        before = _day_before(before)  # today's high hasn't happened yet
+    # indoors "yesterday" is already one of the guesses (the baseline), so don't count it twice
+    t = None if early and not is_outdoor(nid) else _by_six(nid, before, now)
+    y, weights = _mix(past, {"model": model, "base": base, "today": t[0 if kind == "lo" else 1] if t else None})
+    errs = sorted(abs(_mix(past[:i], past[i])[0] - past[i]["real"]) for i in range(max(MIX_MIN_DAYS, len(past) - MIX_WINDOW), len(past)))
+    band = errs[min(len(errs) - 1, math.ceil(0.8 * (len(errs) + 1)) - 1)] if len(errs) >= 7 else None
+    return {"value": round(y, 1), "mix": {s: round(w, 2) for s, w in weights.items()},
+            "recent": "today" if before == day_of(now) else "yesterday",
+            "range": [round(y - band, 1), round(y + band, 1)] if band is not None else None,
+            "from": {"model": round(model, 1), "base": None if base is None else round(base, 1),
+                     "today": round(t[0 if kind == "lo" else 1], 1) if t else None}}
+
+
+def _apply_mix(o, now):
+    tm = o.get("tomorrow")
+    if not tm:
+        return
+    outdoor = o["place"] == "outdoor"
+    # outdoors the low stays with the sensor model: it already beats the others by far, and matches "tonight"
+    for kind in ("hi",) if outdoor else ("lo", "hi"):
+        call = _mixed_call(o["node"], kind, tm["day"], tm.get(kind), tm.get(("fc_" if outdoor else "base_") + kind), now)
+        if not call:
+            continue
+        tm["model_" + kind] = tm[kind]
+        tm[kind] = call["value"]
+        tm["mix_" + kind] = call["mix"]
+        tm["from_" + kind] = call["from"]
+        tm["recent_" + kind] = call["recent"]
+        if call["range"]:
+            tm["range_" + kind] = call["range"]
+            if outdoor and kind == "hi":
+                tm["range"] = call["range"]
+    if tm.get("lo") is not None and tm.get("hi") is not None and tm["lo"] > tm["hi"]:
+        tm["lo"] = tm["hi"]
+
+
+def _track_record(nid, now, days=30):
+    """How far off each way of guessing was over the last month, replayed day by day with only earlier data."""
+    since = day_of(now - days * 86400)
+    out = {}
+    for kind in ("lo", "hi"):
+        past = _mix_history(nid, kind, day_of(now + 86400), now)
+        idx = [i for i in range(MIX_MIN_DAYS, len(past)) if past[i]["day"] >= since]
+        if len(idx) < 5:
+            continue
+        mixed = not (is_outdoor(nid) and kind == "lo")
+
+        def off(vals):
+            vals = [v for v in vals if v is not None]
+            return round(sum(vals) / len(vals), 2) if vals else None
+
+        model = off([abs(past[i]["model"] - past[i]["real"]) for i in idx])
+        out[kind] = {"days": len(idx), "model": model,
+                     "now": off([abs(_mix(past[:i], past[i])[0] - past[i]["real"]) for i in idx]) if mixed else model,
+                     "base": off([None if past[i]["base"] is None else abs(past[i]["base"] - past[i]["real"]) for i in idx]),
+                     "today": off([None if past[i]["today"] is None else abs(past[i]["today"] - past[i]["real"]) for i in idx])}
+    return out
+
+
 def _disk_outlook():
     with db_lock:
         rows = db.execute("SELECT day, used, total FROM disk_hist ORDER BY day").fetchall()[-60:]
@@ -4876,11 +5024,14 @@ def temp_score(days=30):
     """Mean error of the evening calls for the next day, next to the forecast (outdoor) or 'same as today' (indoor)."""
     since = day_of(time.time() - days * 86400)
     with db_lock:
-        rows = db.execute("SELECT p.node, p.kind, p.pred, p.base, d.min, d.max FROM temp_preds p JOIN daily d "
+        rows = db.execute("SELECT p.day, p.node, p.kind, p.pred, p.base, d.min, d.max FROM temp_preds p JOIN daily d "
                           "ON d.day = p.day AND d.node = p.node AND d.metric = 'temp' WHERE p.day >= ? AND p.day < ?",
                           (since, day_of(time.time()))).fetchall()
+    with db_lock:
+        shown = {(d, n, k): v for d, n, k, v in db.execute("SELECT day, node, kind, final FROM temp_final WHERE day >= ?", (since,))}
     out = {}
-    for nid, kind, pred, base, lo, hi in rows:
+    for day, nid, kind, pred, base, lo, hi in rows:
+        pred = shown.get((day, nid, kind), pred)
         real = hi if kind == "hi" else lo
         e = out.setdefault(nid, {"n": 0, "err": 0.0, "base_err": 0.0, "base_n": 0})
         e["n"] += 1
@@ -4907,6 +5058,11 @@ def outlook(force=False):
             log.warning("outlook for %s failed: %s", nid, e)
             o = None
         if o:
+            try:
+                _apply_mix(o, now)
+                o["record"] = _track_record(nid, now)
+            except (sqlite3.Error, ValueError, ZeroDivisionError) as e:
+                log.warning("mixing the outlook for %s failed: %s", nid, e)  # the sensor model's call stands
             res.append(o)
     data = {"nodes": res, "score": temp_score(), "disk": _disk_outlook(), "generated": now}
     _outl.update(at=now, data=data)
@@ -4928,8 +5084,10 @@ def predict_loop():
                             if tm.get(kind) is None:
                                 continue
                             base = tm.get("fc_" + kind) if o["place"] == "outdoor" else tm.get("base_" + kind)
-                            db.execute("INSERT OR IGNORE INTO temp_preds VALUES (?,?,?,?,?,?)",
-                                       (tm["day"], o["node"], kind, tm[kind], base, now))
+                            first = db.execute("INSERT OR IGNORE INTO temp_preds VALUES (?,?,?,?,?,?)",
+                                               (tm["day"], o["node"], kind, tm.get("model_" + kind, tm[kind]), base, now)).rowcount
+                            if first:
+                                db.execute("INSERT OR IGNORE INTO temp_final VALUES (?,?,?,?,?)", (tm["day"], o["node"], kind, tm[kind], now))
                     db.commit()
             with state_lock:
                 pi = dict((nodes.get(PI_ID) or {}).get("info") or {})

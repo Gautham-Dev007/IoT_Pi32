@@ -83,14 +83,15 @@ Built to keep every reading through Wi-Fi drops and power cuts.
 | **Weather that explains the readings** | Local weather from [Open-Meteo](https://open-meteo.com) (free, no account) is drawn on every chart and cross-checked with the sensors: rain arriving, the sun on an outdoor sensor, a room warmer than outside, damp air, heat. |
 | **Rain predictor** | An outdoor node becomes a little weather station. The hub learns what its graph looks like before rain (humidity climbing, cooling, air near saturation), weighs that against the online forecast, and gives the chance of rain in the next two hours with the reasons, including why it's low. |
 | **Asks when it isn't sure** | "Did it rain on the balcony around 5 PM?" When the forecast and the sensor disagree, it asks, on the dashboard or with Yes / No buttons in the notification. Say how heavy and when, or just tell it in your own words ("heavy rain from 3 pm to 4:30"); confirmed reports count most and re-measure what rain looks like on that sensor. |
-| **Outlook** | Tonight's low and tomorrow's high for each node. Outdoor nodes: the forecast corrected by how that spot differs from it at each hour, sunny or cloudy. Indoor nodes: how the room follows the weather. Dew warnings, and every call scored against what really happened. |
+| **Climate** | Temperature and humidity on one chart (temperature left, humidity right), 6 hours to 30 days, with the next day expected for outdoor nodes. It says how strongly the two follow each other, shows the dew point, and plots one against the other. |
+| **Forecast** | Tonight's low and tomorrow's high for each node, with a likely range and how it was worked out. Outdoor nodes: the online forecast corrected by how that spot differs from it. The call for tomorrow mixes that model, a simple baseline and the latest day, weighted by which has been closest lately; the page shows how far off each has been. |
 
 ### 1.3 Tells you, the way you like
 
 | | |
 | --- | --- |
 | **A home-sensor app first** | Home opens on a weather-style header whose sky follows the time of day and the rain outlook, then status chips, one line per open alert and a tile per room with its comfort ("Humid", "Muggy"), the change over the last hour and a sparkline. Each room has its own page with a chart, highs and lows, dew point and outlook. A 3-second startup animation, light and dark mode. |
-| **The engineering one tap away** | Guests see Home, Rooms, History and How it works. Activity, Interruptions, Hub and Settings, device details and node controls are under **System** for the admin. |
+| **The engineering one tap away** | Guests see Home, Climate, Forecast, Rooms, History and How it works. Activity, Interruptions, Hub and Settings, device details and node controls are under **System** for the admin. |
 | **Made for every screen** | Phones get bottom tabs and a "More" sheet, tablets and split-screen windows a slim icon menu, laptops the full menu. Charts take touch: drag across one for the readings at that moment. |
 | **Dashboard anywhere** | Public over HTTPS with Tailscale Funnel, read-only guests, admin sign-in for controls, a QR code to share it. Installs as an app on phones and desktops, and always opens the latest version after an update. |
 | **Notifications that don't nag** | Every message is listed on the Activity page; only what's worth interrupting you for reaches the phone. A node must be gone for a few minutes before "offline" is sent, quick blips stay in the inbox, nothing is repeated within its cool-down (even across restarts), something that keeps flipping is sent once as "again and again", and there's an hourly limit and quiet hours. |
@@ -368,10 +369,10 @@ also sends) is on the **Settings** page.
 ### 6.3 Answer "did it rain?"
 
 When the forecast and an outdoor sensor disagree, the hub asks whether it rained. Tap **Yes** or
-**No** in the notification, on the Outlook card (History page), or run `iothub rain yes`. After Yes,
+**No** in the notification, on the Rain card (Forecast page), or run `iothub rain yes`. After Yes,
 say how heavy and when it started and stopped. You can also tell it any time under **Tell the hub**:
 "raining now", or in your own words, like "heavy rain from 3 pm to 4:30". Your answers retrain the
-rain predictor; "How it learns" on the Outlook card shows its record next to the forecast's.
+rain predictor; "How it learns" on the Rain card shows its record next to the forecast's.
 
 ### 6.4 Update firmware over Wi-Fi
 
@@ -453,7 +454,7 @@ refreshes. Auto-cycle and inverted colours are set from **System → Hub → E-i
 | Can't install the app or turn on notifications | use the HTTPS Funnel link, not the plain `http://` address; on iPhone add it to the Home Screen first |
 | Too many notifications | Settings → lower "At most … an hour", raise "Offline alerts after", set "Back to normal" to Never; if ntfy and the app both ring, set ntfy to Automatic |
 | Notifications dialog says the hub needs a package | `sudo apt install python3-cryptography`, then `iothub restart` |
-| No Outlook card | needs `setup-weather.sh` and about a day of readings; rain predictions need a node marked outdoor |
+| No forecast cards | needs `setup-weather.sh` and about a day of readings; rain predictions need a node marked outdoor |
 | Gaps after a power cut | normal if the node lost power too; give nodes their own supply |
 | E-ink shows "waiting for the hub" | `iothub display`: board found? `iothub display logs` for errors; replug the ST-LINK USB |
 | Display firmware update fails | needs OpenOCD 0.12+: run `iothub display build` once (installs a newer one), or copy the `.bin` to the `NOD_U575ZI` USB drive |
