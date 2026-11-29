@@ -953,7 +953,7 @@ a.chip-s:hover { transform: translateY(-1px); box-shadow: var(--shadow-hi); }
 @media (prefers-color-scheme: dark) { :root { --c-temp: #d96446; --c-hum: #3f87e0; --shadow: none; } }
 .panel, .room, .fc-room { border: 1px solid var(--rule); box-shadow: none; }
 .chips .chip, .chips a { box-shadow: none; border: 1px solid var(--rule); }
-.chart.tw { height: 300px; } .chart.tw.big { height: 400px; } .chart.scatter { height: 280px; }
+.chart.tw { height: 320px; } .chart.tw.big { height: min(520px, 62vh); min-height: 400px; }
 .chart.tw canvas { touch-action: pan-y; }
 .chart.tw .tip { min-width: 170px; }
 .tip span { display: flex; align-items: center; gap: 7px; } .tip span i { width: 10px; height: 3px; border-radius: 2px; flex: none; }
@@ -964,21 +964,29 @@ a.chip-s:hover { transform: translateY(-1px); box-shadow: var(--shadow-hi); }
 .tw-opts { margin-left: auto; gap: 14px !important; }
 .tw-opts label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; min-height: 32px; } .tw-opts input { accent-color: var(--accent); }
 .link-line { margin: 10px 0 0; font-size: 13.5px; color: var(--ink-2); } .link-line:empty { display: none; }
+.cl-sum { margin: 14px 0 0; font-size: 16px; } .cl-sum span { color: var(--ink-2); }
+.cl-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; margin-top: 18px; align-items: start; }
+.cl-row > .panel + .panel, #rmFactsBox { margin-top: 0; } #rmFactsBox { margin-top: 18px; }
+.chart.scatter { height: 320px; }
+.cl-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin: 18px 0 0; }
+.cl-stats:empty { display: none; }
+.cl-stats div { padding: 14px 16px; border-radius: var(--r); background: var(--panel); border: 1px solid var(--rule); }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 0; }
+.facts div { padding: 11px 12px; border-radius: var(--r-sm); background: var(--sunken); min-width: 0; }
+.cl-stats dt, .facts dt { font-size: 12.5px; color: var(--ink-2); } .cl-stats dd, .facts dd { margin: 2px 0; font: 500 19px/1.3 var(--num); }
+.cl-stats small, .facts small { display: block; font-size: 12px; color: var(--ink-3); line-height: 1.35; }
+.call .call-d { margin-top: 6px; font-size: 13px; color: var(--ink-2); } .call-d:empty { display: none; }
+.fc-dew { margin: 0; font-size: 13.5px; }
 .ov-chart .ph .seg { margin-left: auto; }
 .cl-ctl { justify-content: space-between; }
-.cl-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; margin-top: 18px; }
-.cl-row > .panel + .panel { margin-top: 0; }
-.cl-text { margin: 0 0 14px; font-size: 15.5px; line-height: 1.6; }
-.cl-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 0; }
-.cl-stats div { padding: 12px; border-radius: var(--r-sm); background: var(--sunken); }
-.cl-stats dt { font-size: 12.5px; color: var(--ink-2); } .cl-stats dd { margin: 2px 0; font: 500 26px/1.2 var(--num); } .cl-stats small { color: var(--ink-3); font-size: 12px; line-height: 1.35; display: block; }
 .next-up { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin: 14px 0 6px; }
 .next-up a { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 22px; padding: 12px 18px; border-radius: var(--r); background: var(--panel); border: 1px solid var(--rule); color: var(--ink); text-decoration: none; }
 .next-up a:hover { border-color: var(--rule-2); }
 .next-up span { display: grid; justify-items: end; font: 500 24px/1.2 var(--num); } .next-up small { font: 12px var(--ui); color: var(--ink-3); white-space: nowrap; }
 .fc-rooms { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 18px; align-items: start; margin-bottom: 18px; }
 .fc-rooms.one { grid-template-columns: minmax(0, 1fr); margin: 18px 0; }
-.fc-room { background: var(--panel); border-radius: var(--r); padding: 18px 20px; display: grid; gap: 14px; min-width: 0; }
+.fc-room { background: var(--panel); border-radius: var(--r); padding: 18px 20px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; }
+.record { min-width: 0; } .record .tbl th, .record .tbl td { padding-inline: 8px; }
 .fc-room header { display: flex; align-items: center; gap: 12px; } .fc-room h3 { margin: 0; font-size: 17px; } .fc-room header p { margin: 0; font-size: 12.5px; color: var(--ink-3); }
 .calls { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; align-items: start; }
 .call { padding: 14px; border-radius: var(--r-sm); background: var(--sunken); min-width: 0; }
@@ -1004,10 +1012,10 @@ a.chip-s:hover { transform: translateY(-1px); box-shadow: var(--shadow-hi); }
   html[data-rail-mini] .rail .nav .count { position: absolute; margin: 0; } html[data-rail-mini] .rail .nav { position: relative; }
   html[data-rail-mini] .rail-foot { padding-inline: 0; } html[data-rail-mini] .acct .btn { font-size: 0; gap: 0; }
 }
-@media (max-width: 760px) { .cl-row { grid-template-columns: minmax(0, 1fr); } .tw-opts { margin-left: 0; flex-basis: 100%; } }
+@media (max-width: 760px) { .tw-opts { margin-left: 0; flex-basis: 100%; flex-wrap: wrap; gap: 0 16px !important; } .cl-row { grid-template-columns: minmax(0, 1fr); } .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 639px) {
   body:not(.guest) .rail .nav.admin-more { display: none; }
-  .chart.tw { height: 250px; } .chart.tw.big { height: 300px; }
+  .chart.tw { height: 270px; } .chart.tw.big { height: 360px; min-height: 0; }
   .cl-ctl .seg { width: 100%; overflow-x: auto; } .ov-chart .ph .seg { margin-left: 0; }
   .next-up { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .fc-room { padding: 16px; } .call-v { font-size: 36px; }
@@ -1057,7 +1065,7 @@ body.guest .more-nav a.admin-only { display: none; }
       <button type="button" class="rail-toggle" id="railToggle" title="Collapse the sidebar" aria-label="Collapse the sidebar" aria-pressed="false"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="3"/><path d="M8 3v14"/></svg></button>
     </div>
     <a class="nav" href="#overview" data-view="overview" title="Home"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.5 9 10 3.5 16.5 9v7a1 1 0 0 1-1 1h-3.5v-5h-4v5H4.5a1 1 0 0 1-1-1z"/></svg><span class="lbl">Home</span></a>
-    <a class="nav" href="#climate" data-view="climate" title="Climate"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 13c2.5 0 2.5-6 5-6s2.5 6 5 6 2.5-4 5-4"/><path d="M2.5 7.5c2.5 0 2.500 5 5 5"  opacity=".45"/></svg><span class="lbl">Climate</span></a>
+    <a class="nav" href="#climate" data-view="climate" title="Temperature and humidity"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 13c2.5 0 2.5-6 5-6s2.5 6 5 6 2.5-4 5-4"/><path d="M2.5 7.5c2.5 0 2.500 5 5 5"  opacity=".45"/></svg><span class="lbl">Compare</span></a>
     <a class="nav" href="#forecast" data-view="forecast" title="Forecast"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 14.5h8a3.2 3.2 0 0 0 .4-6.4 4.5 4.5 0 0 0-8.7.9A2.8 2.8 0 0 0 6 14.5Z"/><path d="M7 17.5h.01M10 17.5h.01M13 17.5h.01"/></svg><span class="lbl">Forecast</span></a>
     <a class="nav admin-more" href="#nodes" data-view="nodes" title="Rooms"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="6" height="6" rx="2"/><rect x="11" y="3" width="6" height="6" rx="2"/><rect x="3" y="11" width="6" height="6" rx="2"/><rect x="11" y="11" width="6" height="6" rx="2"/></svg><span class="lbl">Rooms</span></a>
     <a class="nav more-item" href="#history" data-view="history" title="History"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 16h14M4.5 12.5l3.5-4 3 2.5 4.5-6"/></svg><span class="lbl">History</span></a>
@@ -1110,7 +1118,7 @@ body.guest .more-nav a.admin-only { display: none; }
       <div class="rooms" id="readouts"><div class="room skel"></div><div class="room skel"></div></div>
       <div class="ov-row">
         <div class="panel ov-chart">
-          <div class="ph"><h2>Last 24 hours</h2><div class="seg" id="ovRoom" role="group" aria-label="Room"></div><a class="more-link" href="#climate">Compare in Climate</a></div>
+          <div class="ph"><h2>Last 24 hours</h2><div class="seg" id="ovRoom" role="group" aria-label="Room"></div><a class="more-link" href="#climate">Look closer</a></div>
           <div class="tw-key"><span><i class="k-t"></i>Temperature</span><span><i class="k-h"></i>Humidity</span></div>
           <div class="chart tw" id="ovWrap"><canvas role="img" aria-label="Temperature and humidity over the last 24 hours"></canvas><div class="tip"></div></div>
           <p class="link-line" id="ovLink"></p>
@@ -1155,49 +1163,53 @@ body.guest .more-nav a.admin-only { display: none; }
         <div class="chart tw" id="rmWrap"><canvas role="img" aria-label="Temperature and humidity"></canvas><div class="tip"></div></div>
         <p class="link-line" id="rmLink"></p>
       </div>
+      <div class="panel" id="rmFactsBox" hidden><div class="ph"><h2>Quick facts</h2><span class="muted small" id="rmSpan"></span></div><dl class="facts" id="rmFacts"></dl></div>
       <div id="rmOutlook" class="fc-rooms one" hidden></div>
       <div class="panel admin-only" id="rmDevice"><div class="ph"><h2>Device</h2><a class="btn" id="rmCtl" href="#nodes">Controls</a></div><dl class="kv" id="rmDevKv"></dl></div>
     </section>
 
     <!-- ===================== CLIMATE ===================== -->
     <section data-section="climate" hidden>
-      <div class="pg-head"><div><h2>Climate</h2><p>Temperature and humidity on one chart, and how closely they follow each other.</p></div></div>
+      <div class="pg-head"><div><h2>Temperature and humidity</h2></div></div>
       <div class="panel">
         <div class="ph cl-ctl"><div class="seg" id="clRoom" role="group" aria-label="Room"></div>
           <div class="seg" id="clRange" role="group" aria-label="Time range"><button data-h="6" aria-pressed="false">6 h</button><button data-h="24" aria-pressed="true">24 h</button><button data-h="72" aria-pressed="false">3 days</button><button data-h="168" aria-pressed="false">7 days</button><button data-h="720" aria-pressed="false">30 days</button></div></div>
-        <div class="tw-key"><span><i class="k-t"></i>Temperature (left)</span><span><i class="k-h"></i><span id="clHumName">Humidity</span> (right)</span>
-          <span class="tw-opts"><label id="clAheadBox"><input type="checkbox" id="clAhead"> Show what's expected</label><label><input type="checkbox" id="clFlip"> Flip humidity</label></span></div>
+        <div class="tw-key"><span><i class="k-t"></i>Temperature</span><span><i class="k-h"></i><span id="clHumName">Humidity</span></span>
+          <span class="tw-opts"><label id="clAheadBox"><input type="checkbox" id="clAhead"> Show the next day</label><label><input type="checkbox" id="clFlip"> Turn humidity upside down</label></span></div>
         <div class="chart tw big" id="clWrap"><canvas role="img" aria-label="Temperature and humidity"></canvas><div class="tip"></div></div>
+        <p class="cl-sum"><b id="clHead">…</b> <span id="clText"></span></p>
       </div>
+      <dl class="cl-stats" id="clStats"></dl>
       <div class="cl-row">
-        <div class="panel"><div class="ph"><h2 id="clHead">…</h2></div><p class="cl-text" id="clText"></p><dl class="cl-stats" id="clStats"></dl></div>
-        <div class="panel"><div class="ph"><h2>One against the other</h2><span class="muted small">each dot is one moment</span></div><div class="chart scatter"><canvas id="clScatter" role="img" aria-label="Humidity against temperature"></canvas></div></div>
+        <div class="panel"><div class="ph"><h2>Quick facts</h2><span class="muted small" id="clSpan"></span></div><dl class="facts" id="clFacts"></dl></div>
+        <div class="panel"><div class="ph"><h2>Temperature against humidity</h2></div><div class="chart scatter"><canvas id="clScatter" role="img" aria-label="Humidity against temperature"></canvas></div>
+          <p class="link-line">One dot per reading. The line shows the general direction.</p></div>
       </div>
     </section>
 
     <!-- ===================== FORECAST ===================== -->
     <section data-section="forecast" hidden>
-      <div class="pg-head"><div><h2>Forecast</h2><p>What each room is likely to do next, and how much to trust it.</p></div></div>
+      <div class="pg-head"><div><h2>Forecast</h2></div></div>
       <div class="fc-rooms" id="fcRooms"></div>
       <div class="panel" id="fcAhead" hidden><div class="ph"><h2 id="fcAheadName">Next 24 hours</h2></div>
-        <div class="tw-key"><span><i class="k-t"></i>Temperature, with its likely range</span><span><i class="k-h"></i>Humidity</span></div>
+        <div class="tw-key"><span><i class="k-t"></i>Temperature</span><span><i class="k-h"></i>Humidity</span></div>
         <div class="chart tw" id="fcWrap"><canvas role="img" aria-label="Expected temperature and humidity"></canvas><div class="tip"></div></div></div>
       <div class="panel" id="rainPanel" hidden>
         <div class="ph"><h2>Rain</h2><span class="muted small" id="rainSub"></span></div>
         <div class="rain-grid">
-          <div class="rain-odds"><div class="gauge"><b id="rainP">–</b><small>chance in the next 2 h</small></div>
+          <div class="rain-odds"><div class="gauge"><b id="rainP">–</b><small>chance of rain in the next 2 hours</small></div>
             <div class="small" id="rainVs"></div></div>
           <div><ul class="rain-why" id="rainWhy"></ul><div id="rainQs"></div></div>
         </div>
         <div class="rain-report admin-only" id="rainReport">
-          <div class="rr-head"><h3>Tell the hub</h3><span class="small muted">Your reports teach the rain predictor and count up to 5× as much as its own guesses.</span></div>
+          <div class="rr-head"><h3>Tell the hub</h3></div>
           <div class="rr-quick admin-only"><button class="btn" type="button" data-q="raining now">🌧 Raining now</button><button class="btn" type="button" data-q="it just stopped">⛅ It just stopped</button><button class="btn" type="button" data-q="no rain today">☀ No rain today</button></div>
           <form class="rr-type admin-only" id="rrForm"><input class="btn" id="rrText" maxlength="300" autocomplete="off" aria-label="Describe the rain"
               placeholder='Or type it: "heavy rain from 3 pm to 4:30", "drizzle 20 min ago"'><button class="btn primary" type="submit">Tell the hub</button></form>
           <div class="rr-preview small" id="rrPreview" aria-live="polite"></div>
           <p class="small muted guest-only">Sign in as admin to report rain.</p>
         </div>
-        <details class="sum-details"><summary>How it learns</summary><div class="small" id="rainHow"></div></details>
+        <details class="sum-details"><summary>How does it guess?</summary><div class="small" id="rainHow"></div></details>
       </div>
     </section>
 
@@ -1804,17 +1816,17 @@ const rain = {
     box.hidden = !d.enabled && !(ol?.nodes || []).length; if (box.hidden) return;
     $('.rain-grid', box).hidden = !d.enabled;
     $('#rainReport').hidden = !d.enabled;
-    if (!d.enabled) { $('#rainSub').textContent = 'Mark a node as outdoor for rain predictions'; return; }
+    if (!d.enabled) { $('#rainSub').textContent = 'Set one sensor as outdoor to get rain guesses'; return; }
     const o = d.outlook, p = o ? Math.round(o.p * 100) : null;
-    $('#rainSub').textContent = o ? `${o.name}, learned from ${d.model.examples} moments (${Math.round(d.model.rain_examples)} with rain)` : 'Waiting for the outdoor node';
+    $('#rainSub').textContent = o ? o.name : 'Waiting for the outdoor sensor';
     $('#rainP').textContent = p == null ? '–' : p + '%'; $('#rainP').className = p >= 50 ? 'hi' : '';
-    $('#rainVs').innerHTML = o ? (o.forecast != null ? `Forecast says ${Math.round(o.forecast)}%` : 'No forecast loaded') : '';
+    $('#rainVs').innerHTML = o ? (o.forecast != null ? `The weather website says ${Math.round(o.forecast)}%` : 'No weather forecast yet') : '';
     const cap = w => esc(w[0].toUpperCase() + w.slice(1));
     const low = o && o.p < 0.3 && (o.why_not || []).length;
     $('#rainWhy').innerHTML = !o ? '' : low
-      ? `<li class="lead">Why it's low</li>${o.why_not.map(w => `<li>${cap(w)}</li>`).join('')}${o.why.length ? `<li class="muted">Against that: ${esc(o.why.join('; '))}</li>` : ''}`
+      ? `<li class="lead">Why it's low</li>${o.why_not.map(w => `<li>${cap(w)}</li>`).join('')}${o.why.length ? `<li class="muted">But on the other hand: ${esc(o.why.join('; '))}</li>` : ''}`
       : o.why.length ? `<li class="lead">Why</li>${o.why.map(w => `<li>${cap(w)}</li>`).join('')}`
-      : `<li class="muted">Nothing on the ${esc(o.name.toLowerCase())} graph points to rain${o.dry_air ? ': the air is well away from saturation' : ''}.</li>`;
+      : `<li class="muted">Nothing in the ${esc(o.name.toLowerCase())} readings suggests rain${o.dry_air ? ': the air is quite dry' : ''}.</li>`;
     const tIn = ts => { const d = new Date(ts * 1000); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
     $('#rainQs').innerHTML = (d.open || []).map(q => `<div class="rq" data-id="${q.id}" data-ts="${q.ts}"><p>${esc(q.question)}</p><small>${esc(q.why)}</small>
       <div class="btns admin-only"><button class="btn" data-a="yes">Yes, it rained</button><button class="btn" data-a="no">No, stayed dry</button><button class="btn" data-a="unsure">Not sure</button></div>
@@ -1846,12 +1858,8 @@ const rain = {
       };
     });
     const sc = d.score, m = d.model;
-    $('#rainHow').innerHTML = `<p>Every 15 minutes the hub looks at the shape of the ${esc(o?.name || 'outdoor')} graph (how fast humidity is climbing, whether it's cooling, how close the air is to saturation, whether it already looks like rain) and the time of day, and compares it with the online weather (city temperature and humidity, rain chance, pressure, cloud). It retrains every 6 hours on what actually happened, with your answers counting three times as much, and its percentages are calibrated: when it says 30%, it has rained about 3 times in 10.</p>
-      <p>${m.trained ? `Last trained ${hm(m.trained)} on ${m.examples} moments, ${Math.round(m.rain_examples)} of them just before rain.` : 'Not trained yet: using the built-in guess.'}
-      "It's raining" means humidity up ${m.signature.rise.toFixed(0)}% in an hour to at least ${m.signature.peak.toFixed(0)}% (tuned from your answers).</p>
-      ${sc ? `<p>Last 30 days: ${sc.skill != null ? `its rain chances were <b>${sc.skill > 0 ? sc.skill + '% closer' : 'no closer'}</b> to what happened than the forecast's (Brier skill). ` : ''}${sc.rains ? `It caught ${sc.caught} of ${sc.rains} rainy hours` : 'No rain yet'} with ${sc.false_alarms} false alarm${sc.false_alarms === 1 ? '' : 's'}; the forecast alone ${sc.rains ? `caught ${sc.fc_caught} with` : 'had'} ${sc.fc_false_alarms}.</p>` : ''}
-      ${Object.entries(ol?.score || {}).filter(([, v]) => v.calls >= 4).map(([id, v]) => `<p>Temperature calls for ${esc(nodeLbl(id))}: off by ${v.off_by}° on average over ${v.calls} calls${v.base_off_by != null ? ` (${esc(v.base)}: ${v.base_off_by}°)` : ''}.</p>`).join('')}
-      <p>Temperatures: tonight and tomorrow are on the cards above. For outdoor nodes, the online forecast corrected by how this spot differs from it at each hour, more in the sun when the sky is clear; recent days count most. The next few hours also follow what the sensor reads right now. The shaded band is where the temperature lands 8 times in 10. For indoor nodes, how the room's highs and lows have followed the weather over the last three weeks. Each evening's call for tomorrow is saved and scored.</p>
+    $('#rainHow').innerHTML = `<p>The hub watches the outdoor sensor and the weather website, and learns from what really happened and from your answers.</p>
+      ${sc ? `<p>Last 30 days: ${sc.rains ? `caught ${sc.caught} of ${sc.rains} rainy hours` : 'no rain'}, ${sc.false_alarms} false alarm${sc.false_alarms === 1 ? '' : 's'}.</p>` : ''}
       ${(d.recent || []).length ? `<p>Your answers and reports:</p><ul class="small">${d.recent.slice(0, 8).map(r => `<li>${esc(new Date((r.started || r.ts) * 1000).toLocaleDateString([], { day: 'numeric', month: 'short' }))} ${esc(hm(r.started || r.ts))}: ${r.answer === 'agreed' ? 'rain (sensor and forecast agreed)' : r.answer === 'unsure' ? 'not sure' : esc(r.summary || r.answer)}${r.source === 'report' ? ' <span class="muted">(you reported)</span>' : ''}${r.note ? ` <span class="muted">"${esc(r.note)}"</span>` : ''}</li>`).join('')}</ul>` : ''}`;
   },
 };
@@ -2806,8 +2814,8 @@ const ov = {
     $$('#ovRoom button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.r === id)));
     const t = S.h24[id] || [], h = S.h24Hum[id] || [];
     ovTwin.set({ temp: t, hum: h, step: this.step });
-    const k = linkOf(pairUp(t, h)), w = linkWords(k, nodeLbl(id));
-    $('#ovLink').textContent = k && !k.flat ? `${w.head} (${k.r.toFixed(2)}).` : w.head + '.';
+    const k = linkOf(pairUp(t, h)), w = linkWords(k);
+    $('#ovLink').textContent = w.head;
   },
 };
 /* ================= temperature and humidity together ================= */
@@ -2819,90 +2827,156 @@ function Overlay(wrap, opts = {}) {
   const cv = $('canvas', wrap), tip = $('.tip', wrap);
   const o = { data: null, flip: false, hover: null, geo: null };
   const cssv = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-  const axis = (pts, top) => {   // four equal steps, so both scales share the same grid lines
+  /* both scales get the same number of steps, so they share grid lines; pick the count that wastes least room */
+  const fit = (pts, n, top) => {
     let lo = Math.min(...pts), hi = Math.max(...pts);
-    if (hi - lo < 2) { const m = (hi + lo) / 2; lo = m - 1; hi = m + 1; }
-    let step = niceStep(hi - lo, 4), a = Math.floor(lo / step) * step;
-    while (a + 4 * step < hi - 1e-9) { step = niceStep(step * 4 * 1.15, 4); a = Math.floor(lo / step) * step; }
-    if (top != null && a + 4 * step > top) a = Math.max(0, top - 4 * step);   // humidity can't pass 100%
-    return { lo: a, hi: a + 4 * step, step };
+    const pad = Math.max((hi - lo) * .08, .5); lo -= pad; hi += pad;
+    if (top != null) { hi = Math.min(top, hi); lo = Math.max(0, lo); }
+    let step = niceStep(hi - lo, n), a = Math.floor(lo / step) * step;
+    while (a + n * step < hi - 1e-9) { step = niceStep(step * n * 1.15, n); a = Math.floor(lo / step) * step; }
+    if (top != null && a + n * step > top) a = Math.max(0, top - n * step);
+    return { lo: a, hi: a + n * step, step, waste: n * step / (hi - lo) };
   };
   o.set = d => { o.data = d; o.hover = null; tip.style.display = 'none'; o.draw(); };
   o.draw = () => {
     const g = setupCanvas(cv); if (!g) return;
     const { ctx, W, H } = g, d = o.data;
-    const T = d?.temp || [], Hm = d?.hum || [], FT = d?.ft || [], FH = d?.fh || [];
+    const T = d?.temp || [], Hm = d?.hum || [];
+    let FT = d?.ft || [], FH = d?.fh || [];
     const allT = [...T.map(p => p[1]), ...FT.flatMap(p => [p[1], p[2] ?? p[1], p[3] ?? p[1]])];
     const allH = [...Hm.map(p => p[1]), ...FH.map(p => p[1])];
     if (!allT.length) { ctx.fillStyle = g.muted; ctx.font = g.font; ctx.textAlign = 'center'; ctx.fillText(d ? 'No readings in this period' : 'Loading…', W / 2, H / 2); o.geo = null; return; }
     const hasH = allH.length > 0, narrow = W < 520;
-    const P = { l: narrow ? 34 : 42, r: hasH ? (narrow ? 46 : 52) : 12, t: 14, b: 26 };
-    const times = [...T, ...Hm, ...FT, ...FH].map(p => p[0]);
-    const x0 = Math.min(...times), x1 = Math.max(...times, x0 + 60);
-    const at = axis(allT), ah = hasH ? axis(allH, 100) : null;
-    const X = t => P.l + (t - x0) / (x1 - x0) * (W - P.l - P.r);
-    const frac = (v, a) => (v - a.lo) / (a.hi - a.lo);
-    const YT = v => H - P.b - frac(v, at) * (H - P.t - P.b);
-    const YH = v => o.flip ? P.t + frac(v, ah) * (H - P.t - P.b) : H - P.b - frac(v, ah) * (H - P.t - P.b);
-    const cT = cssv('--c-temp'), cH = cssv('--c-hum');
-    // the part that hasn't happened yet
-    const cut = FT.length || FH.length ? (T.length ? T[T.length - 1][0] : x0) : null;
-    if (cut != null && x1 > cut) {
-      ctx.fillStyle = cssv('--sunken'); ctx.fillRect(X(cut), P.t, W - P.r - X(cut), H - P.t - P.b);
-      ctx.fillStyle = g.muted; ctx.font = g.font; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText('Expected', X(cut) + 6, P.t + 4);
+    const P = { l: narrow ? 36 : 44, r: hasH ? (narrow ? 44 : 52) : 14, t: 30, b: 28 };
+    let at, ah;
+    for (const n of [4, 5, 6]) {
+      const a = fit(allT, n), b = hasH ? fit(allH, n, 100) : null, score = a.waste + (b ? b.waste : 0);
+      if (!at || score < at.score) { at = { ...a, n, score }; ah = b; }
     }
-    ctx.font = g.font; ctx.textBaseline = 'middle'; ctx.lineWidth = 1;
-    for (let i = 0; i <= 4; i++) {
-      const y = H - P.b - i / 4 * (H - P.t - P.b);
-      ctx.strokeStyle = g.line; ctx.beginPath(); ctx.moveTo(P.l, y); ctx.lineTo(W - P.r, y); ctx.stroke();
-      ctx.fillStyle = cT; ctx.textAlign = 'right'; ctx.fillText(`${+(at.lo + i * at.step).toFixed(1)}°`, P.l - 7, y);
-      if (ah) { const v = o.flip ? ah.hi - i * ah.step : ah.lo + i * ah.step; ctx.fillStyle = cH; ctx.textAlign = 'left'; ctx.fillText(`${+v.toFixed(0)}%`, W - P.r + 7, y); }
+    const times = [...T, ...Hm, ...FT, ...FH].map(p => p[0]);
+    const x0 = Math.min(...times), x1 = Math.max(...times, x0 + 60), span = x1 - x0;
+    const X = t => P.l + (t - x0) / (x1 - x0) * (W - P.l - P.r);
+    const bottom = H - P.b, tall = bottom - P.t;
+    const frac = (v, a) => (v - a.lo) / (a.hi - a.lo);
+    const YT = v => bottom - frac(v, at) * tall;
+    const YH = v => o.flip ? P.t + frac(v, ah) * tall : bottom - frac(v, ah) * tall;
+    const cT = cssv('--c-temp'), cH = cssv('--c-hum'), ink = cssv('--ink'), panel = cssv('--panel');
+    const cut = FT.length || FH.length ? (T.length ? T[T.length - 1][0] : x0) : null;
+    // the dashed forecast starts where the readings stop, so the two read as one line
+    if (cut != null && T.length && FT.length) { const l = T[T.length - 1]; FT = [[l[0], l[1], l[1], l[1]], ...FT.filter(p => p[0] > l[0])]; }
+    if (cut != null && Hm.length && FH.length) { const l = Hm[Hm.length - 1]; FH = [l, ...FH.filter(p => p[0] > l[0])]; }
+    const text = (s, x, y, colour, align = 'left', base = 'middle', weight = '') => {
+      ctx.font = weight ? `${weight} ${g.font}` : g.font; ctx.fillStyle = colour; ctx.textAlign = align; ctx.textBaseline = base; ctx.fillText(s, x, y); ctx.font = g.font;
+    };
+    // nights (6 pm to 6 am), for short periods
+    if (span <= 4 * 86400) {
+      const day = new Date(x0 * 1000); day.setHours(18, 0, 0, 0);
+      let first = true;
+      for (let a = day.getTime() / 1000 - 86400; a < x1; a += 86400) {
+        const from = Math.max(a, x0), to = Math.min(a + 12 * 3600, x1);
+        if (to <= from) continue;
+        ctx.globalAlpha = .55; ctx.fillStyle = cssv('--sunken'); ctx.fillRect(X(from), P.t, X(to) - X(from), tall); ctx.globalAlpha = 1;
+        if (first && X(to) - X(from) > 44) { text('Night', X(from) + 6, bottom - 9, g.muted); first = false; }
+      }
+    }
+    for (let i = 0; i <= at.n; i++) {
+      const y = bottom - i / at.n * tall;
+      ctx.strokeStyle = g.line; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(P.l, y); ctx.lineTo(W - P.r, y); ctx.stroke();
+      text(`${+(at.lo + i * at.step).toFixed(1)}°`, P.l - 8, y, cT, 'right');
+      if (ah) text(`${+(o.flip ? ah.hi - i * ah.step : ah.lo + i * ah.step).toFixed(0)}%`, W - P.r + 8, y, cH);
     }
     // time labels
-    const span = x1 - x0, every = [900, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800].find(s => span / s <= (narrow ? 4 : 8)) || 1209600;
+    const every = [900, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800].find(v => span / v <= (narrow ? 4 : 8)) || 1209600;
     const off = new Date(x0 * 1000).getTimezoneOffset() * 60;
-    ctx.fillStyle = g.muted; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
     for (let t = Math.ceil((x0 - off) / every) * every + off; t <= x1; t += every) {
       const dt = new Date(t * 1000), x = X(t);
-      if (x < P.l + 14 || x > W - P.r - 14) continue;
-      ctx.fillText(every >= 86400 || (dt.getHours() === 0 && span > 86400) ? dt.toLocaleDateString([], { day: 'numeric', month: 'short' })
-        : dt.toLocaleTimeString([], { hour: 'numeric', minute: every < 3600 ? '2-digit' : undefined }), x, H - P.b + 8);
+      if (x < P.l + 16 || x > W - P.r - 16) continue;
+      const dayMark = every >= 86400 || (dt.getHours() === 0 && span > 43200);
+      text(dayMark ? dt.toLocaleDateString([], { day: 'numeric', month: 'short' }) : dt.toLocaleTimeString([], { hour: 'numeric', hour12: true, minute: every < 3600 ? '2-digit' : undefined }),
+        x, bottom + 16, dayMark ? ink : g.muted, 'center');
     }
     const gap = Math.max((d.step || 60) * 3, 900);
-    const line = (pts, Y, colour, dashed) => {
-      ctx.strokeStyle = colour; ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.setLineDash(dashed ? [5, 4] : []);
-      ctx.beginPath();
-      pts.forEach((p, i) => { const x = X(p[0]), y = Y(p[1]); if (!i || (!dashed && p[0] - pts[i - 1][0] > gap)) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
-      ctx.stroke(); ctx.setLineDash([]);
+    const soft = pts => pts.length > 60 ? pts.map((p, i) => {   // evens out sensor jitter; gaps stay gaps
+      let sum = 0, n = 0;
+      for (let j = Math.max(0, i - 2); j <= Math.min(pts.length - 1, i + 2); j++) if (Math.abs(pts[j][0] - p[0]) <= gap) { sum += pts[j][1]; n++; }
+      return [p[0], i === pts.length - 1 ? p[1] : sum / n];
+    }) : pts;
+    const runs = pts => pts.reduce((r, p) => { const run = r[r.length - 1]; if (!run || p[0] - run[run.length - 1][0] > gap) r.push([p]); else run.push(p); return r; }, []);
+    const path = (pts, Y) => pts.forEach((p, i) => i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])));
+    const line = (pts, Y, colour, width, dash) => { ctx.strokeStyle = colour; ctx.lineWidth = width; ctx.lineJoin = ctx.lineCap = 'round'; ctx.setLineDash(dash || []); ctx.beginPath(); path(pts, Y); ctx.stroke(); ctx.setLineDash([]); };
+    const series = (pts, Y, colour, fill) => {
+      const parts = runs(soft(pts));
+      parts.forEach((run, i) => {
+        if (fill && run.length > 1) {
+          const grad = ctx.createLinearGradient(0, P.t, 0, bottom); grad.addColorStop(0, colour + '2e'); grad.addColorStop(1, colour + '00');
+          ctx.fillStyle = grad; ctx.beginPath(); path(run, Y); ctx.lineTo(X(run[run.length - 1][0]), bottom); ctx.lineTo(X(run[0][0]), bottom); ctx.fill();
+        }
+        line(run, Y, colour, 2.4);
+        const prev = parts[i - 1];   // a faint bridge over missing readings
+        if (prev && run[0][0] - prev[prev.length - 1][0] <= 3 * 3600) { ctx.globalAlpha = .45; line([prev[prev.length - 1], run[0]], Y, colour, 1.4, [2, 4]); ctx.globalAlpha = 1; }
+      });
     };
-    if (FT.length && FT[0][2] != null) {   // likely range of the temperature
-      ctx.globalAlpha = .16; ctx.fillStyle = cT; ctx.beginPath();
+    if (FT.length > 1 && FT[0][2] != null) {   // likely range of the temperature
+      ctx.globalAlpha = .15; ctx.fillStyle = cT; ctx.beginPath();
       FT.forEach((p, i) => i ? ctx.lineTo(X(p[0]), YT(p[3])) : ctx.moveTo(X(p[0]), YT(p[3])));
       [...FT].reverse().forEach(p => ctx.lineTo(X(p[0]), YT(p[2]))); ctx.fill(); ctx.globalAlpha = 1;
     }
-    if (ah) { line(Hm, YH, cH); line(FH, YH, cH, true); }
-    line(T, YT, cT); line(FT, YT, cT, true);
-    const dot = (p, Y, c) => { ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), 4, 0, 7); ctx.fillStyle = c; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = cssv('--panel'); ctx.stroke(); };
-    if (ah && Hm.length) dot(Hm[Hm.length - 1], YH, cH);
-    if (T.length) dot(T[T.length - 1], YT, cT);
-    o.geo = { X, YT, YH, x0, x1, P, W, H, T, Hm, FT, FH, cT, cH, hasH };
+    if (ah) { series(Hm, YH, cH, false); if (FH.length > 1) line(FH, YH, cH, 2.2, [6, 5]); }
+    series(T, YT, cT, true); if (FT.length > 1) line(FT, YT, cT, 2.2, [6, 5]);
+    const dot = (p, Y, c, r = 4.5) => { ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), r, 0, 7); ctx.fillStyle = c; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = panel; ctx.stroke(); };
+    // highest and lowest readings, written on the chart
+    const taken = [];
+    const tag = (s, x, y, colour, solid) => {
+      ctx.font = `600 ${g.font}`; const w = ctx.measureText(s).width + 14, h = 21;
+      const bx = Math.max(P.l, Math.min(W - P.r - w, x - w / 2)); let by = Math.max(2, Math.min(bottom - h - 2, y - h / 2));
+      for (let k = 0; k < 6 && taken.some(r => bx < r[0] + r[2] && r[0] < bx + w && by < r[1] + h && r[1] < by + h); k++) by = by + (by > bottom / 2 ? -1 : 1) * (h + 2);
+      taken.push([bx, by, w]);
+      ctx.beginPath(); ctx.roundRect(bx, by, w, h, 6); ctx.fillStyle = solid ? colour : panel; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = colour; ctx.stroke();
+      text(s, bx + w / 2, by + h / 2 + .5, solid ? '#fff' : colour, 'center', 'middle', '600');
+    };
+    const nowT = T[T.length - 1], nowH = Hm[Hm.length - 1];
+    if (cut != null && x1 > cut) {
+      ctx.strokeStyle = ink; ctx.globalAlpha = .45; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(X(cut), P.t - 4); ctx.lineTo(X(cut), bottom); ctx.stroke(); ctx.globalAlpha = 1;
+      text('Now', X(cut), 12, ink, 'center', 'middle', '600'); text('Forecast →', X(cut) + 26, 12, g.muted);
+    }
+    if (ah && nowH) dot(nowH, YH, cH);
+    if (nowT) dot(nowT, YT, cT);
+    const side = cut != null ? 34 : -34;
+    if (nowT) tag(`${nowT[1].toFixed(1)}°`, X(nowT[0]) + side, YT(nowT[1]) - 14, cT, true);
+    if (ah && nowH) tag(`${nowH[1].toFixed(0)}%`, X(nowH[0]) + side, YH(nowH[1]) + 14, cH, true);
+    if (!narrow && o.hover == null) {
+      const mark = (pts, Y, colour, fmt) => {
+        if (pts.length < 10) return;
+        const s = soft(pts);
+        for (const sign of [1, -1]) {
+          const q = s.reduce((b, p) => !b || sign * p[1] > sign * b[1] ? p : b, null);
+          if (Math.abs(X(q[0]) - X(pts[pts.length - 1][0])) < 60) continue;   // already labelled as "now"
+          const up = Y(q[1] + sign * .01) < Y(q[1]);
+          dot(q, Y, colour, 3.5); tag(fmt(q[1]), X(q[0]), Y(q[1]) + (up ? -19 : 19), colour);
+        }
+      };
+      mark(T, YT, cT, v => `${v.toFixed(1)}°`);
+      if (ah) mark(Hm, YH, cH, v => `${v.toFixed(0)}%`);
+      if (FT.length > 3) { const q = FT.slice(1).reduce((b, p) => !b || p[1] < b[1] ? p : b, null); dot(q, YT, cT, 3.5); tag(`Low ${q[1].toFixed(1)}°`, X(q[0]), YT(q[1]) + 22, cT); }
+    }
+    o.geo = { X, x0, x1, P, W };
     if (o.hover != null) {
-      const near = (pts) => pts.reduce((b, p) => !b || Math.abs(p[0] - o.hover) < Math.abs(b[0] - o.hover) ? p : b, null);
+      const near = pts => pts.reduce((b, p) => !b || Math.abs(p[0] - o.hover) < Math.abs(b[0] - o.hover) ? p : b, null);
       const future = cut != null && o.hover > cut + (d.step || 60);
       const pt = near(future ? FT : T), ph = ah ? near(future ? FH : Hm) : null;
       const ref = pt || ph; if (!ref || Math.abs(ref[0] - o.hover) > Math.max(gap, 3600)) { tip.style.display = 'none'; return; }
       const x = X(ref[0]);
-      ctx.strokeStyle = g.muted; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x, P.t); ctx.lineTo(x, H - P.b); ctx.stroke();
+      ctx.strokeStyle = g.muted; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x, P.t); ctx.lineTo(x, bottom); ctx.stroke();
       if (pt) dot(pt, YT, cT);
       const hum = ph && Math.abs(ph[0] - ref[0]) <= gap + 1800 ? ph : null;
       if (hum) dot(hum, YH, cH);
       const dp = pt && hum ? dewPoint(pt[1], hum[1]) : null;
-      tip.innerHTML = `<b>${esc(new Date(ref[0] * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}${future ? ' · expected' : ''}</b>
+      tip.innerHTML = `<b>${esc(new Date(ref[0] * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}${future ? ' · forecast' : ''}</b>
         ${pt ? `<span><i style="background:${cT}"></i>Temperature<em>${pt[1].toFixed(1)}°${future && pt[2] != null ? ` <small>${pt[2].toFixed(1)}–${pt[3].toFixed(1)}</small>` : ''}</em></span>` : ''}
         ${hum ? `<span><i style="background:${cH}"></i>Humidity<em>${hum[1].toFixed(0)}%</em></span>` : ''}
-        ${dp != null ? `<span class="dp">Dew point<em>${dp.toFixed(1)}°</em></span>` : ''}`;
+        ${dp != null ? `<span class="dp">Dew at<em>${dp.toFixed(1)}°</em></span>` : ''}`;
       tip.style.display = 'block';
-      const tw = tip.offsetWidth; tip.style.left = Math.max(4, Math.min(W - tw - 4, x + 12 + tw > W ? x - tw - 12 : x + 12)) + 'px'; tip.style.top = '8px';
+      const tw = tip.offsetWidth; tip.style.left = Math.max(4, Math.min(W - tw - 4, x + 12 + tw > W ? x - tw - 12 : x + 12)) + 'px'; tip.style.top = '34px';
     }
   };
   const move = e => { const q = o.geo; if (!q) return; const r = cv.getBoundingClientRect(), x = (e.touches?.[0] || e).clientX - r.left;
@@ -2932,33 +3006,30 @@ function linkOf(pairs) {
   const mid = dews.length ? [dews[Math.floor(dews.length * .05)], dews[Math.floor(dews.length * .95)]] : null;
   return { n, r, slope: stt ? sth / stt : 0, mt, mh, trange, dew: mid, flat: trange < 1 };
 }
-function linkWords(k, name) {
-  if (!k) return { head: 'Not enough readings yet', text: 'Choose a longer period.' };
-  if (k.flat) return { head: 'Temperature barely moved', text: `It stayed within ${k.trange.toFixed(1)}°, too little to say how humidity follows it.` };
-  const a = Math.abs(k.r), strength = a >= .7 ? 'Strong' : a >= .4 ? 'Clear' : a >= .2 ? 'Weak' : null;
-  if (!strength) return { head: 'No clear link', text: `In this period ${name}'s humidity moved mostly independently of its temperature.` };
-  const dir = k.r < 0 ? 'opposite' : 'same';
-  let text = `When ${name} was 1° warmer, humidity was typically ${Math.abs(k.slope).toFixed(1)} points ${k.slope < 0 ? 'lower' : 'higher'}.`;
-  if (k.r < -.4) text += ' Part of this is expected: warmer air can hold more water, so the same moisture reads as a lower percentage.';
-  else if (k.r > .4) text += ' Warmth and moisture rose together, which points to damp air arriving or being added.';
-  return { head: `${strength} link, ${dir === 'opposite' ? 'moving opposite ways' : 'moving together'}`, text };
+function linkWords(k) {
+  if (!k) return { head: 'Not enough readings yet.', text: '' };
+  if (k.flat) return { head: 'The temperature hardly changed.', text: '' };
+  const a = Math.abs(k.r), down = k.r < 0;
+  if (a < .2) return { head: 'No clear pattern here.', text: '' };
+  const head = a >= .7 ? `Warmer meant ${down ? 'less' : 'more'} humid.` : a >= .4 ? `Warmer usually meant ${down ? 'less' : 'more'} humid.` : `Warmer meant slightly ${down ? 'less' : 'more'} humid.`;
+  return { head, text: `About ${Math.abs(k.slope).toFixed(1)}% ${down ? 'less' : 'more'} for each 1°.` };
 }
+
 function scatterDraw(cv, pairs, k) {
-  const g = setupCanvas(cv); if (!g) return;
-  const { ctx, W, H } = g, P = { l: 40, r: 10, t: 10, b: 34 };
-  if (pairs.length < 12) return;
+  const g = setupCanvas(cv); if (!g || pairs.length < 12) return;
+  const { ctx, W, H } = g, P = { l: 40, r: 14, t: 22, b: 34 };
   const ts = pairs.map(p => p[1]), hs = pairs.map(p => p[2]);
   const pad = (lo, hi) => { if (hi - lo < 1) { lo -= .5; hi += .5; } const s = niceStep(hi - lo, 4); return [Math.floor(lo / s) * s, Math.ceil(hi / s) * s, s]; };
   const [x0, x1, xs] = pad(Math.min(...ts), Math.max(...ts)), [y0, y1, ys] = pad(Math.min(...hs), Math.max(...hs));
   const X = v => P.l + (v - x0) / (x1 - x0) * (W - P.l - P.r), Y = v => H - P.b - (v - y0) / (y1 - y0) * (H - P.t - P.b);
   ctx.font = g.font; ctx.strokeStyle = g.line; ctx.fillStyle = g.muted; ctx.lineWidth = 1;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText('Humidity ↑', 2, 2);
   ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
   for (let v = y0; v <= y1 + 1e-9; v += ys) { ctx.beginPath(); ctx.moveTo(P.l, Y(v)); ctx.lineTo(W - P.r, Y(v)); ctx.stroke(); ctx.fillText(`${+v.toFixed(0)}%`, P.l - 6, Y(v)); }
   ctx.textAlign = 'center'; ctx.textBaseline = 'top';
   for (let v = x0; v <= x1 + 1e-9; v += xs) ctx.fillText(`${+v.toFixed(1)}°`, X(v), H - P.b + 6);
   ctx.fillText('Temperature →', (P.l + W - P.r) / 2, H - 14);
-  const c = getComputedStyle(document.documentElement).getPropertyValue('--ink-2').trim();
-  ctx.fillStyle = c; ctx.globalAlpha = pairs.length > 250 ? .3 : .5;
+  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--ink-2').trim(); ctx.globalAlpha = pairs.length > 250 ? .3 : .5;
   for (const [, t, h] of pairs) { ctx.beginPath(); ctx.arc(X(t), Y(h), 2.4, 0, 7); ctx.fill(); }
   ctx.globalAlpha = 1;
   if (k && !k.flat && Math.abs(k.r) >= .2) {
@@ -2966,6 +3037,48 @@ function scatterDraw(cv, pairs, k) {
     ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim(); ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(X(lo), Y(k.mh + k.slope * (lo - k.mt))); ctx.lineTo(X(hi), Y(k.mh + k.slope * (hi - k.mt))); ctx.stroke();
   }
+}
+
+/* ---- short facts about a stretch of readings ---- */
+const spanName = h => h < 48 ? `${h} hours` : `${Math.round(h / 24)} days`;
+const meanOf = pts => pts.length ? pts.reduce((a, p) => a + p[1], 0) / pts.length : null;
+const periodBefore = hours => {
+  const end = now() - hours * 3600, start = end - hours * 3600;
+  return Promise.all(['temp', 'hum'].map(m => api(`/api/history?start=${start}&end=${end}&metric=${m}`, { timeout: 20000 })));
+};
+/* "0.8° warmer", "5% less humid", or "about the same" */
+const warmer = d => Math.abs(d) < .2 ? 'about as warm' : `${Math.abs(d).toFixed(1)}° ${d > 0 ? 'warmer' : 'cooler'}`;
+const damper = d => Math.abs(d) < 1.5 ? 'about as humid' : `${Math.abs(d).toFixed(0)}% ${d > 0 ? 'more' : 'less'} humid`;
+function factList(id, hours, d) {
+  const { t, h } = d, out = [];
+  if (!t.length) return '';
+  const when = ts => (hours > 24 ? new Date(ts * 1000).toLocaleDateString([], { weekday: 'short' }) + ' ' : '') + hm(ts);
+  const peak = (pts, sign) => pts.reduce((b, p) => !b || sign * p[1] > sign * b[1] ? p : b, null);
+  const add = (k, v, n) => out.push(`<div><dt>${k}</dt><dd>${v}</dd><small>${n || '&nbsp;'}</small></div>`);
+  const hi = peak(t, 1), lo = peak(t, -1);
+  add('Warmest', `${hi[1].toFixed(1)}°`, when(hi[0])); add('Coolest', `${lo[1].toFixed(1)}°`, when(lo[0]));
+  if (h.length) { const wet = peak(h, 1), dry = peak(h, -1); add('Most humid', `${wet[1].toFixed(0)}%`, when(wet[0])); add('Least humid', `${dry[1].toFixed(0)}%`, when(dry[0])); }
+  // the usual shape of a day, once there is at least most of one
+  if (t[t.length - 1][0] - t[0][0] > 20 * 3600) {
+    const byHour = pts => { const b = Array.from({ length: 24 }, () => []); pts.forEach(p => b[new Date(p[0] * 1000).getHours()].push(p)); return b.map((v, i) => v.length ? [i, meanOf(v)] : null).filter(Boolean); };
+    const clock = i => hm(new Date(2000, 0, 1, i).getTime() / 1000);
+    const th = byHour(t), hh = byHour(h);
+    if (th.length > 18) add('Usually warmest', `around ${clock(peak(th, 1)[0])}`, `coolest around ${clock(peak(th, -1)[0])}`);
+    if (hh.length > 18) add('Usually most humid', `around ${clock(peak(hh, 1)[0])}`, `least around ${clock(peak(hh, -1)[0])}`);
+  }
+  const pairs = pairUp(t, h);
+  if (pairs.length) { const good = pairs.filter(p => comfortWord(p[1], p[2]) === 'comfortable').length; add('Comfortable', `${Math.round(good / pairs.length * 100)}%`, 'of the time'); }
+  const b = d.before;
+  if (b && b.t.length > t.length * .6) {
+    const dh = h.length && b.h.length ? damper(meanOf(h) - meanOf(b.h)) : '';
+    add(`Against the ${spanName(hours)} before`, warmer(meanOf(t) - meanOf(b.t)), dh);
+  }
+  for (const n of espNodes()) {
+    const ot = d.allT?.[n.id], oh = d.allH?.[n.id];
+    if (n.id === id || !ot?.length) continue;
+    add(`Compared with ${esc(lbl(n))}`, warmer(meanOf(t) - meanOf(ot)), h.length && oh?.length ? damper(meanOf(h) - meanOf(oh)) : '');
+  }
+  return out.join('');
 }
 
 /* the outlook's next day of values, shaped for the chart */
@@ -2991,73 +3104,90 @@ const climate = {
     if (!rooms.some(n => n.id === this.id)) this.id = outdoorFirst(rooms);
     roomSeg($('#clRoom'), id => { this.id = id; store.set('clRoom', id); this.load(); }, this.id);
     $$('#clRoom button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.r === this.id)));
-    pressSeg($('#clRange'), 'h', this.hours); $('#clFlip').checked = this.flip; $('#clAhead').checked = this.ahead;
+    pressSeg($('#clRange'), 'h', this.hours); $('#clAhead').checked = this.ahead; $('#clFlip').checked = this.flip;
     const id = this.id, ver = ++this.ver;
     try {
       const [t, h] = await Promise.all(['temp', 'hum'].map(m => api(`/api/history?hours=${this.hours}&metric=${m}`, { timeout: 20000 })));
       if (ver !== this.ver) return;
-      this.last = { t: t.series?.[id] || [], h: h.series?.[id] || [], step: t.step };
+      this.last = { t: t.series?.[id] || [], h: h.series?.[id] || [], step: t.step, allT: t.series || {}, allH: h.series || {}, before: null };
+      this.render();
+      const prev = await periodBefore(this.hours);
+      if (ver !== this.ver) return;
+      this.last.before = { t: prev[0].series?.[id] || [], h: prev[1].series?.[id] || [] };
       this.render();
     } catch (e) { toast(e.message); }
   },
   render() {
     if (view !== 'climate' || !this.last) return;
-    const { t, h, step } = this.last, name = nodeLbl(this.id);
+    const { t, h, step } = this.last;
     const f = this.hours <= 72 ? aheadOf(this.id) : null;
     $('#clAheadBox').hidden = !f;
     clChart.flip = this.flip;
     clChart.set({ temp: t, hum: h, step, ...(this.ahead && f ? f : {}) });
-    $('#clHumName').textContent = this.flip ? 'Humidity (scale upside down)' : 'Humidity';
-    const pairs = pairUp(t, h), k = linkOf(pairs), w = linkWords(k, name);
+    $('#clHumName').textContent = this.flip ? 'Humidity (upside down)' : 'Humidity';
+    const pairs = pairUp(t, h), k = linkOf(pairs), w = linkWords(k);
     $('#clHead').textContent = w.head; $('#clText').textContent = w.text;
+    const a = k ? Math.abs(k.r) : 0, water = k?.dew ? k.dew[1] - k.dew[0] : null;
     $('#clStats').innerHTML = !k ? '' : [
-      ['Correlation', k.flat ? '–' : k.r.toFixed(2), '−1 opposite, 0 none, +1 together'],
-      ['Temperature moved', `${k.trange.toFixed(1)}°`, `average ${k.mt.toFixed(1)}°`],
-      ['Dew point', k.dew ? `${k.dew[0].toFixed(0)}–${k.dew[1].toFixed(0)}°` : '–', 'the actual moisture in the air'],
+      ['Do they move together?', k.flat ? '–' : a >= .7 ? 'Yes, closely' : a >= .4 ? 'Mostly' : a >= .2 ? 'A little' : 'No', k.flat ? 'temperature barely changed' : `score ${a.toFixed(2)} out of 1`],
+      ['Temperature changed by', `${k.trange.toFixed(1)}°`, `average ${k.mt.toFixed(1)}°`],
+      ['Water in the air', water == null ? '–' : water < 2 ? 'Steady' : water < 5 ? 'Changed a bit' : 'Changed a lot', k.dew ? `dew would form at ${k.dew[0].toFixed(0)}–${k.dew[1].toFixed(0)}°` : ''],
     ].map(([a, b, c]) => `<div><dt>${a}</dt><dd>${b}</dd><small>${c}</small></div>`).join('');
+    $('#clSpan').textContent = `last ${spanName(this.hours)}`;
+    $('#clFacts').innerHTML = factList(this.id, this.hours, this.last);
     this.pairs = pairs; this.k = k;
     requestAnimationFrame(() => scatterDraw($('#clScatter'), pairs, k));
   },
 };
 const clChart = Overlay($('#clWrap'));
 segment($('#clRange'), 'h', h => { climate.hours = +h; store.set('clHours', climate.hours); climate.load(); });
-$('#clFlip').onchange = e => { climate.flip = e.target.checked; store.set('clFlip', climate.flip); climate.render(); };
 $('#clAhead').onchange = e => { climate.ahead = e.target.checked; store.set('clAhead', climate.ahead); climate.render(); };
+$('#clFlip').onchange = e => { climate.flip = e.target.checked; store.set('clFlip', climate.flip); climate.render(); };
 new ResizeObserver(() => climate.pairs && view === 'climate' && scatterDraw($('#clScatter'), climate.pairs, climate.k)).observe($('#clScatter').parentElement);
 
 /* ================= forecast ================= */
 const deg = v => v == null ? '–' : `${(+v).toFixed(1)}°`;
-const GUESS = { model: 'Sensor model', base: null };
+const GUESS = { model: 'Learned from your sensor', base: null };
+function againstToday(o, kind, value) {
+  const midnight = new Date(now() * 1000).setHours(0, 0, 0, 0) / 1000;
+  const today = (S.h24?.[o.node] || []).filter(p => p[0] >= midnight).map(p => p[1]);
+  if (value == null || !today.length) return '';
+  const high = kind === 'hi', ref = high ? Math.max(...today) : Math.min(...today), d = value - ref;
+  const soFar = high && new Date(now() * 1000).getHours() < 16 ? ' so far' : '';
+  return `${warmer(d).replace('about as warm', 'About the same')}${Math.abs(d) < .2 ? ' as' : ' than'} today’s ${high ? 'high' : 'low'}${soFar} (${ref.toFixed(1)}°)`;
+}
 function callCard(o, kind, label, value, range, tm) {
-  const mix = tm?.['mix_' + kind], from = tm?.['from_' + kind], baseName = o.place === 'outdoor' ? 'Online forecast' : 'Yesterday';
-  const recent = tm?.['recent_' + kind] === 'yesterday' ? 'Yesterday' : 'Today so far';
+  const mix = tm?.['mix_' + kind], from = tm?.['from_' + kind], baseName = o.place === 'outdoor' ? 'Weather website' : 'Same as yesterday';
+  const recent = tm?.['recent_' + kind] === 'yesterday' ? 'Same as yesterday' : 'Same as today';
   const rows = mix ? Object.entries(mix).filter(([, w]) => w >= .005).sort((a, b) => b[1] - a[1]).map(([s, w]) =>
     `<li><span>${s === 'base' ? baseName : s === 'today' ? recent : GUESS[s]}</span><i><b style="width:${Math.round(w * 100)}%"></b></i><em>${deg(from?.[s])}</em><small>${Math.round(w * 100)}%</small></li>`).join('') : '';
   return `<div class="call"><p class="call-k">${label}</p><p class="call-v">${deg(value)}</p>
-    <p class="call-r">${range ? `Likely ${(+range[0]).toFixed(1)}° to ${(+range[1]).toFixed(1)}°` : '&nbsp;'}</p>
-    ${rows ? `<details class="mix"><summary>How this was worked out</summary><ul>${rows}</ul><p>Guesses that were closer lately count for more.</p></details>` : ''}</div>`;
+    <p class="call-r">${range ? `${(+range[0]).toFixed(1)}° to ${(+range[1]).toFixed(1)}° likely` : '&nbsp;'}</p>
+    <p class="call-d">${againstToday(o, kind === 'hi' ? 'hi' : 'lo', value)}</p>
+    ${rows ? `<details class="mix"><summary>Why this number?</summary><ul>${rows}</ul></details>` : ''}</div>`;
 }
 function forecastCards(o) {
   const tm = o.tomorrow || {}, calls = [];
   if (o.tonight) calls.push(callCard(o, 'tonight', `Tonight’s low, about ${hm(o.tonight.lo_t)}`, o.tonight.lo, o.tonight.range, null));
   else if (tm.lo != null) calls.push(callCard(o, 'lo', 'Tomorrow’s low', tm.lo, tm.range_lo, tm));
   if (tm.hi != null) calls.push(callCard(o, 'hi', 'Tomorrow’s high', tm.hi, tm.range_hi || (o.place === 'outdoor' ? tm.range : null), tm));
-  const extra = o.place === 'outdoor' && tm.fc_hi != null ? `The online forecast alone says ${tm.fc_lo != null ? `${(+tm.fc_lo).toFixed(1)}° to ` : 'a high of '}${(+tm.fc_hi).toFixed(1)}°.` : '';
-  const rec = o.record || {}, baseHead = o.place === 'outdoor' ? 'Online forecast' : 'Day before';
-  const table = Object.keys(rec).length ? `<details class="record"><summary>How close it has been</summary><div class="scroll-x"><table class="tbl ns"><thead><tr><th></th><th>Hub</th><th>Sensor model alone</th><th>${baseHead}</th><th>Same as today</th></tr></thead><tbody>
+  const extra = o.place === 'outdoor' && tm.fc_hi != null ? `Weather website: ${tm.fc_lo != null ? `${(+tm.fc_lo).toFixed(1)}° to ` : 'up to '}${(+tm.fc_hi).toFixed(1)}°` : '';
+  const rec = o.record || {}, baseHead = o.place === 'outdoor' ? 'Weather website' : 'Day before';
+  const table = Object.keys(rec).length ? `<details class="record"><summary>How accurate is it?</summary><div class="scroll-x"><table class="tbl ns"><thead><tr><th></th><th>This forecast</th><th>Your sensor only</th><th>${baseHead}</th><th>Same as today</th></tr></thead><tbody>
     ${['lo', 'hi'].filter(k => rec[k]).map(k => { const r = rec[k], best = Math.min(...[r.now, r.model, r.base, r.today].filter(v => v != null));
       const c = v => `<td${v === best ? ' class="best"' : ''}>${v == null ? '–' : v.toFixed(1) + '°'}</td>`;
-      return `<tr><th>${k === 'lo' ? 'Lows' : 'Highs'}</th>${c(r.now)}${c(r.model)}${c(r.base)}${c(r.today)}</tr>`; }).join('')}</tbody></table></div>
-    <p>Average miss over the last ${Math.max(...Object.values(rec).map(r => r.days))} days, replayed using only what was known the evening before. Smaller is better.</p></details>` : '';
-  return `<article class="fc-room"><header><span class="rm-ic" style="--c:${nodeColor(o.node)}">${rmIcon(S.nodes.find(n => n.id === o.node) || { id: o.node, place: o.place })}</span><div><h3>${esc(o.name)}</h3><p>${o.place === 'outdoor' ? `Outdoor, learned from ${o.learned_hours} hours` : `Indoor, learned from ${o.learned_days} days`}</p></div></header>
+      return `<tr><th>${k === 'lo' ? 'Coolest' : 'Warmest'}</th>${c(r.now)}${c(r.model)}${c(r.base)}${c(r.today)}</tr>`; }).join('')}</tbody></table></div>
+    <p>Average error, last ${Math.max(...Object.values(rec).map(r => r.days))} days. Smaller is better.</p></details>` : '';
+  return `<article class="fc-room"><header><span class="rm-ic" style="--c:${nodeColor(o.node)}">${rmIcon(S.nodes.find(n => n.id === o.node) || { id: o.node, place: o.place })}</span><div><h3>${esc(o.name)}</h3>${o.name.toLowerCase() === o.place ? '' : `<p>${o.place === 'outdoor' ? 'Outdoor' : 'Indoor'}</p>`}</div></header>
     ${calls.length ? `<div class="calls">${calls.join('')}</div>` : '<p class="muted">Not enough readings for a call yet.</p>'}
+    ${o.dew ? `<p class="fc-dew">Dew likely around ${hm(o.dew.ts)}</p>` : ''}
     ${extra ? `<p class="fc-note">${extra}</p>` : ''}${table}</article>`;
 }
 const forecast = {
   render() {
     const list = (rain.ol?.nodes || []).slice().sort((a, b) => (a.place !== 'outdoor') - (b.place !== 'outdoor'));
     const box = $('#fcRooms');
-    const html = list.length ? list.map(forecastCards).join('') : `<div class="panel"><p class="muted">${rain.ol ? 'A forecast needs the weather set up (setup-weather.sh) and a few days of readings.' : 'Loading…'}</p></div>`;
+    const html = list.length ? list.map(forecastCards).join('') : `<div class="panel"><p class="muted">${rain.ol ? 'No forecast yet. The hub needs your location for the weather (run setup-weather.sh) and a few days of readings.' : 'Loading…'}</p></div>`;
     if (box.dataset.h !== html) {
       const open = $$('details[open]', box).map(d => `${d.closest('.fc-room')?.querySelector('h3')?.textContent}|${[...d.closest('.fc-room').querySelectorAll('details')].indexOf(d)}`);
       box.dataset.h = html; box.innerHTML = html;
@@ -3679,7 +3809,7 @@ const room = {
   open(id) {
     const fresh = this.id !== id; this.id = id;
     pressSeg($('#rmRange'), 'h', this.hours);
-    if (fresh) { $('#rmHero').innerHTML = ''; $('#rmStats').innerHTML = ''; rmTwin.set(null); $('#rmLink').textContent = ''; }
+    if (fresh) { $('#rmHero').innerHTML = ''; $('#rmStats').innerHTML = ''; rmTwin.set(null); $('#rmLink').textContent = ''; $('#rmFactsBox').hidden = true; }
     this.render(true); this.load(); rain.load();
   },
   async load() {
@@ -3689,8 +3819,12 @@ const room = {
       if (id !== this.id) return;
       this.range = { t: t.series?.[id] || [], h: h.series?.[id] || [] };
       rmTwin.set({ temp: this.range.t, hum: this.range.h, step: t.step });
+      const facts = { ...this.range, allT: t.series || {}, allH: h.series || {}, before: null }, hours = this.hours;
+      const paint = () => { $('#rmSpan').textContent = `last ${spanName(hours)}`; const html = factList(id, hours, facts); $('#rmFacts').innerHTML = html; $('#rmFactsBox').hidden = !html; };
+      paint();
+      periodBefore(hours).then(prev => { if (id !== this.id || hours !== this.hours) return; facts.before = { t: prev[0].series?.[id] || [], h: prev[1].series?.[id] || [] }; paint(); }).catch(() => {});
       const k = linkOf(pairUp(this.range.t, this.range.h));
-      $('#rmLink').textContent = this.range.h.length ? (w => `${w.head}. ${w.text}`)(linkWords(k, nodeLbl(id))) : 'This sensor measures temperature only.';
+      $('#rmLink').textContent = this.range.h.length ? (w => `${w.head} ${w.text}`)(linkWords(k)) : '';
     } catch (e) { toast(e.message); }
     guard('room', () => this.render());
   },

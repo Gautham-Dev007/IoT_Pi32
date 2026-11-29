@@ -54,7 +54,7 @@ DATA_DIR = os.path.join(HOME, "iothub-data")
 DB_PATH = os.path.join(DATA_DIR, "readings.db")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
-HUB_VERSION = "3.0"
+HUB_VERSION = "3.0.3"
 PI_ID = "pi"
 PI_EVERY_S = 10
 ID_RE = re.compile(r"^[a-z0-9_-]{1,24}$")
@@ -4456,31 +4456,31 @@ def rain_score(days=30):
 
 REASON = {
     "wet_now": lambda r: "it looks like it's already raining there",
-    "hum": lambda r: f"humidity is high ({r['hum']:.0f}%)",
-    "rise1h": lambda r: f"humidity jumped {r['rise1h']:.0f}% in the last hour",
-    "rise3h": lambda r: f"humidity is up {r['rise3h']:.0f}% over three hours",
-    "tchange1h": lambda r: f"it cooled {abs(r['tchange1h']):.1f}° in the last hour",
-    "spread": lambda r: f"the air is close to saturation (dew point only {r['spread']:.1f}° below)",
-    "hum_vs_city": lambda r: f"it's {r['hum'] - (r['city_hum'] or 0):.0f}% more humid than the city reading",
-    "temp_vs_city": lambda r: f"it's {(r['city_temp'] or 0) - r['temp']:.0f}° cooler than the city reading",
-    "fc_prob": lambda r: f"the forecast gives {r['fc_prob'] or 0:.0f}%",
-    "fc_rain": lambda r: "the forecast shows rain",
-    "pressure3h": lambda r: f"air pressure fell {abs(r['pressure3h']):.1f} hPa in three hours",
+    "hum": lambda r: f"the air is very humid ({r['hum']:.0f}%)",
+    "rise1h": lambda r: f"humidity rose {r['rise1h']:.0f}% in the last hour",
+    "rise3h": lambda r: f"humidity rose {r['rise3h']:.0f}% in the last three hours",
+    "tchange1h": lambda r: f"it got {abs(r['tchange1h']):.1f}° cooler in the last hour",
+    "spread": lambda r: "the air can hardly hold any more water",
+    "hum_vs_city": lambda r: f"it's {r['hum'] - (r['city_hum'] or 0):.0f}% more humid here than the city reading",
+    "temp_vs_city": lambda r: f"it's {(r['city_temp'] or 0) - r['temp']:.0f}° cooler here than the city reading",
+    "fc_prob": lambda r: f"the weather website gives a {r['fc_prob'] or 0:.0f}% chance",
+    "fc_rain": lambda r: "the weather website expects rain",
+    "pressure3h": lambda r: "air pressure is falling, which often comes before rain",
     "cloud": lambda r: f"it's {r['cloud'] or 0:.0f}% cloudy",
 }
 
 
 AGAINST = {
     "hum": lambda r: f"humidity is only {r['hum']:.0f}%",
-    "rise1h": lambda r: "humidity isn't climbing",
-    "rise3h": lambda r: "humidity has been falling",
-    "tchange1h": lambda r: "it's warming, not cooling",
-    "spread": lambda r: f"the air is far from saturation (dew point {r['spread']:.0f}° below)",
-    "hum_vs_city": lambda r: "it's drier here than the city reading",
-    "fc_prob": lambda r: f"the forecast gives only {r['fc_prob'] or 0:.0f}%",
-    "fc_rain": lambda r: "no rain in the forecast for the next two hours",
-    "pressure3h": lambda r: "air pressure is steady or rising",
-    "cloud": lambda r: f"skies are fairly clear ({r['cloud'] or 0:.0f}% cloud)",
+    "rise1h": lambda r: "humidity isn't rising",
+    "rise3h": lambda r: "humidity has been going down",
+    "tchange1h": lambda r: "it's getting warmer, not cooler",
+    "spread": lambda r: "the air is dry, far from the point where it turns to rain or dew",
+    "hum_vs_city": lambda r: "it's less humid here than the city reading",
+    "fc_prob": lambda r: f"the weather website gives only a {r['fc_prob'] or 0:.0f}% chance",
+    "fc_rain": lambda r: "the weather website expects no rain in the next two hours",
+    "pressure3h": lambda r: "air pressure is not falling",
+    "cloud": lambda r: f"the sky is mostly clear ({r['cloud'] or 0:.0f}% cloud)",
 }
 
 
